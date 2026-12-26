@@ -1,0 +1,21 @@
+# Carbon Recovery (dm1q) - Adapted init.recovery.qcom.rc for Galaxy S23 Base (A-only)
+
+import /init.recovery.carbon_decrypt.rc
+
+on init
+    # to cut charging battery path
+    write /sys/class/power_supply/battery/siop_level 0
+
+on fs
+    wait /dev/block/platform/soc/${ro.boot.bootdevice}
+    symlink /dev/block/platform/soc/${ro.boot.bootdevice} /dev/block/bootdevice
+
+    # Mount firmware with root:system (0440/0550) perms so the system-uid KeyMint HAL
+    # can open skeymast.mbn (first mount owns the vfat superblock options).
+    mkdir /vendor/firmware_mnt
+    mount vfat /dev/block/bootdevice/by-name/apnhlos /vendor/firmware_mnt ro uid=0,gid=1000,fmask=337,dmask=227,context=u:object_r:firmware_file:s0,shortname=lower
+
+    export ANDROID_ROOT /system_root
+
+on boot
+    start health-hal-2-1

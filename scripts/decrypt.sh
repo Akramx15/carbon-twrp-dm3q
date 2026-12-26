@@ -1,0 +1,473 @@
+#!/system/bin/sh
+# Carbon Recovery (dm1q) - Production /data decrypt orchestrator for Galaxy S23 Base (A-only).
+# Live-verified on SM-S911B / One UI 9 / Android 17 (S911BXXSAGZL3):
+#   - Layer 1: Metadata decrypt (/data mounted via dm-default-key)
+#   - Layer 2: FBE DE unlock (systemwide + user-0 DE via de_keyinstall, keyring-only)
+#   - Layer 3: FBE CE unlock via hermesd (HIDL android.hardware.weaver@1.0) + weaver_hidl_read
+#
+# Modes:
+#   Normal:   setprop twrp.decrypt.run 1
+#   Teardown: setprop twrp.decrypt.vendor_teardown 1   (frees /vendor + /decrypt + /decrypt_se + /odm + /tmp/vndk33 + /system_root)
+
+LOG=/tmp/decrypt.log
+exec >>"$LOG" 2>&1
+echo "===== Carbon Recovery (dm1q) decrypt start (uptime $(cat /proc/uptime 2>/dev/null)) ====="
+
+# ---------------------------------------------------------------------------
+# UNIFIED VENDOR + SYSTEM TEARDOWN MODE (for flashing vendor/system/OTA)
+# ---------------------------------------------------------------------------
+if [ "$(getprop twrp.decrypt.vendor_teardown)" = "1" ]; then
+    setprop twrp.decrypt.vendor_teardown 0
+    rm -f /tmp/.vendor_freed 2>/dev/null
+    echo "----- vendor_teardown: releasing /vendor + /decrypt(system) -----"
+    for svc in decrypt-hermes decrypt-keymint decrypt-qseecomd decrypt-vold decrypt-keystore2 decrypt-apexservice decrypt-hwservicemanager; do
+        [ "$(getprop init.svc.$svc)" = "running" ] && setprop ctl.stop "$svc"
+        n=0; while [ "$n" -lt 30 ] && [ "$(getprop init.svc.$svc)" = "running" ]; do
+            n=$((n + 1)); sleep 0.1
+        done
+        echo "  $svc -> $(getprop init.svc.$svc)"
+    done
+    # Drop nested mounts first using direct toybox (bypasses /sbin wrappers)
+    /system/bin/toybox umount /vendor/etc/vintf 2>/dev/null    && echo "  umount /vendor/etc/vintf ok"
+    /system/bin/toybox umount /vendor/firmware_mnt 2>/dev/null && echo "  umount /vendor/firmware_mnt ok"
+    /system/bin/toybox umount /odm 2>/dev/null                 && echo "  umount /odm ok"
+    /system/bin/toybox umount /tmp/vndk33 2>/dev/null          && echo "  umount /tmp/vndk33 ok"
+    /system/bin/toybox umount /decrypt_se 2>/dev/null          && echo "  umount /decrypt_se ok"
+    if /system/bin/toybox umount /vendor 2>/dev/null; then
+        echo "  umount /vendor ok"
+    else
+        /system/bin/toybox umount -l /vendor 2>/dev/null && echo "  umount -l /vendor (lazy) ok"
+    fi
+    /system/bin/toybox umount /system_root 2>/dev/null && echo "  umount /system_root ok"
+    if /system/bin/toybox umount /decrypt 2>/dev/null; then
+        echo "  umount /decrypt ok"
+    else
+        /system/bin/toybox umount -l /decrypt 2>/dev/null && echo "  umount -l /decrypt (lazy) ok"
+    fi
+    touch /tmp/.vendor_freed
+    echo "----- teardown done: /vendor + /decrypt(system) freed -----"
+    exit 0
+fi
+
+# Clear log buffers so readiness polls cannot match stale lines from a prior run.
+logcat -c -b all 2>/dev/null
+
+# Apply persisted theme preference (Carbon or Stock) if set in /cache/recovery/.carbon_theme
+if [ -x /system/bin/carbon_theme ] && [ -s /cache/recovery/.carbon_theme ]; then
+    /system/bin/carbon_theme apply 2>/dev/null || true
+fi
+
+# Install /sbin/{mount,umount} wrappers for single-arg `/vendor` convenience.
+if [ -d /sbin ] && [ ! -e /sbin/.vendor_wrappers ]; then
+    mkdir -p /tmp 2>/dev/null
+    { [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ]; } || export TMPDIR=/tmp
+    cat > /sbin/umount <<'WRAP_U'
+#!/system/bin/sh
+if [ "$#" = 1 ] && { [ "$1" = "/vendor" ] || [ "$1" = "vendor" ]; } && [ -e /vendor/bin/qseecomd ]; then
+    echo "vendor held by decrypt - tearing down..."
+    rm -f /tmp/.vendor_freed 2>/dev/null
+    setprop twrp.decrypt.vendor_teardown 1
+    n=0
+    while [ "$n" -lt 300 ] && [ ! -e /tmp/.vendor_freed ]; do sleep 0.1; n=$((n + 1)); done
+    [ -e /tmp/.vendor_freed ] && echo "/vendor unmounted" || echo "timeout - see /tmp/decrypt.log"
+    exit 0
+fi
+exec /system/bin/toybox umount "$@"
+WRAP_U
+    cat > /sbin/mount <<'WRAP_M'
+#!/system/bin/sh
+if [ "$#" = 1 ] && { [ "$1" = "/vendor" ] || [ "$1" = "vendor" ]; }; then
+    if grep -q " /vendor " /proc/mounts 2>/dev/null; then echo "/vendor already mounted"; exit 0; fi
+    if [ -e /dev/block/mapper/vendor ]; then
+        /system/bin/toybox mount /dev/block/mapper/vendor /vendor 2>/dev/null && { echo "/vendor mounted"; exit 0; }
+    fi
+    echo "could not mount /vendor"
+    exit 1
+fi
+exec /system/bin/toybox mount "$@"
+WRAP_M
+    if [ -s /sbin/umount ] && [ -s /sbin/mount ]; then
+        chmod 0755 /sbin/umount /sbin/mount 2>/dev/null
+        touch /sbin/.vendor_wrappers 2>/dev/null
+        echo "installed /sbin/{mount,umount} vendor wrappers"
+    else
+        rm -f /sbin/umount /sbin/mount 2>/dev/null
+    fi
+fi
+
+# /metadata mount (dm1q uses ext4!)
+if ! grep -qE " /metadata " /proc/mounts 2>/dev/null; then
+    MD=$(ls /dev/block/by-name/metadata /dev/block/bootdevice/by-name/metadata 2>/dev/null | head -1)
+    [ -n "$MD" ] && mount -t ext4 "$MD" /metadata 2>/dev/null
+    grep -qE " /metadata " /proc/mounts 2>/dev/null && echo "/metadata mounted ($MD, ext4)" \
+        || echo "WARN: /metadata NOT mounted"
+fi
+
+SYS=/decrypt
+SE=/decrypt_se
+VNDK_DIR=/tmp/vndk33
+SHIMS=/tmp/km_shims
+LK="$SYS/system/bin/bootstrap/linker64"
+LIBS="$SYS/system/lib64/bootstrap:$SYS/system/lib64:$SE/lib64:/vendor/lib64:/vendor/lib64/hw"
+lrun() {
+    (
+        export LD_PRELOAD=/system/lib64/libicu_stub.so
+        export LD_LIBRARY_PATH="$LIBS"
+        export ANDROID_DATA=/data
+        export ANDROID_ROOT=/system
+        exec "$LK" "$@"
+    )
+}
+prop_from() { grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2-; }
+
+# 0. Wait (bounded) for TWRP to map A-only super partitions
+n=0
+while [ "$n" -lt 80 ]; do
+    [ -e /dev/block/mapper/system ] && [ -e /dev/block/mapper/vendor ] && break
+    n=$((n + 1)); sleep 0.5
+done
+echo "mapper wait ~$((n * 500))ms (system=$([ -e /dev/block/mapper/system ] && echo y || echo n) vendor=$([ -e /dev/block/mapper/vendor ] && echo y || echo n))"
+# Wait for TWRP's own initial fstab scan to settle so it doesn't race/unmount /vendor or /odm.
+sleep 4
+
+# 1. Mount A-only vendor, system, odm, system_ext (use toybox directly to bypass /sbin wrappers).
+#    Unmount any pre-existing /vendor/firmware_mnt BEFORE mounting /vendor so it is not
+#    shadowed underneath /vendor (which would cause EBUSY when remounting apnhlos).
+if [ ! -e /vendor/bin/qseecomd ]; then
+    /system/bin/toybox umount /vendor/firmware_mnt 2>/dev/null || true
+    v=0
+    while [ "$v" -lt 10 ] && [ ! -e /vendor/bin/qseecomd ]; do
+        [ -e /dev/block/mapper/vendor ] && /system/bin/toybox mount -o ro /dev/block/mapper/vendor /vendor 2>/dev/null && break
+        v=$((v + 1)); sleep 0.5
+    done
+fi
+if [ ! -e "$LK" ]; then
+    mkdir -p "$SYS" 2>/dev/null
+    [ -e /dev/block/mapper/system ] && /system/bin/toybox mount -o ro /dev/block/mapper/system "$SYS" 2>/dev/null
+fi
+if [ -e /dev/block/mapper/odm ] && ! grep -qE " /odm " /proc/mounts 2>/dev/null; then
+    /system/bin/toybox mount -o ro /dev/block/mapper/odm /odm 2>/dev/null && echo "/odm mounted (breaks /odm/etc symlink loop)"
+fi
+if [ -e /dev/block/mapper/system_ext ] && ! grep -qE " $SE " /proc/mounts 2>/dev/null; then
+    mkdir -p "$SE" 2>/dev/null
+    /system/bin/toybox mount -o ro /dev/block/mapper/system_ext "$SE" 2>/dev/null && echo "$SE mounted"
+fi
+
+# 1b. Extract & loop-mount com.android.vndk.v33.apex and populate verified /tmp/km_shims
+#     CRITICAL: init runs decrypt.sh with umask 0077, so explicitly chmod 0755 so user=system
+#     (decrypt-keymint) can traverse /tmp/km_shims, /tmp/vndk33, /decrypt_se, and /decrypt!
+mkdir -p "$VNDK_DIR" "$SHIMS" 2>/dev/null
+chmod 0755 "$VNDK_DIR" "$SHIMS" "$SYS" "$SE" 2>/dev/null || true
+if [ ! -e "$VNDK_DIR/lib64/libbase.so" ] && [ -e "$SE/apex/com.android.vndk.v33.apex" ]; then
+    if [ ! -s /tmp/vndk33.img ]; then
+        unzip -p "$SE/apex/com.android.vndk.v33.apex" apex_payload.img > /tmp/vndk33.img 2>/dev/null
+    fi
+    mount -o loop,ro /tmp/vndk33.img "$VNDK_DIR" 2>/dev/null \
+        && echo "vndk33 apex mounted" \
+        || echo "WARN: failed to loop-mount vndk33.img"
+fi
+rm -f "$SHIMS/"*
+ln -sf "$VNDK_DIR/lib64/libbase.so" "$SHIMS/libbase.so"
+ln -sf "$VNDK_DIR/lib64/libcrypto.so" "$SHIMS/libcrypto.so"
+for l in libcppbor_external.so libcppcose_rkp.so libkeymaster_messages.so \
+         libkeymaster_portable.so libpuresoftkeymasterdevice.so \
+         libsoft_attestation_cert.so libkeymaster4support.so libkeymaster4_1support.so; do
+    [ -e "/vendor/lib64/$l" ] && ln -sf "/vendor/lib64/$l" "$SHIMS/$l"
+done
+
+# Mount apnhlos over /vendor/firmware_mnt (on dm1q, split skeymast.mdt + .b00..b08)
+FWOPTS="ro,uid=0,gid=1000,fmask=337,dmask=227,shortname=lower"
+mkdir -p /vendor/firmware_mnt 2>/dev/null
+n=0
+while [ ! -e /vendor/firmware_mnt/image/skeymast.mdt ] && [ "$n" -lt 40 ]; do
+    for fw in /dev/block/bootdevice/by-name/apnhlos \
+              /dev/block/by-name/apnhlos \
+              /dev/block/platform/soc/1d84000.ufshc/by-name/apnhlos; do
+        [ -e "$fw" ] && mount -t vfat -o "$FWOPTS" "$fw" /vendor/firmware_mnt 2>/dev/null && break
+    done
+    [ -e /vendor/firmware_mnt/image/skeymast.mdt ] && break
+    n=$((n + 1)); sleep 0.25
+done
+echo "linker=$([ -e "$LK" ] && echo ok || echo MISS) vendor=$([ -e /vendor/bin/qseecomd ] && echo ok || echo MISS) trustlet=$([ -e /vendor/firmware_mnt/image/skeymast.mdt ] && echo ok || echo MISS)"
+
+# 2. dm1q VINTF overlay: promote manifest_kalama.xml -> manifest.xml and strip HIDL StrongBox.
+if [ -e /vendor/etc/vintf/manifest_kalama.xml ] && [ ! -e /tmp/vintf_src/manifest.xml ]; then
+    rm -rf /tmp/vintf_src
+    mkdir -p /tmp/vintf_src
+    chmod 0755 /tmp/vintf_src 2>/dev/null || true
+    cp -a /vendor/etc/vintf/. /tmp/vintf_src/ 2>/dev/null
+    if [ -e /tmp/vintf_src/manifest_kalama.xml ]; then
+        awk '
+            /<hal[ >]/ { buf=""; inhal=1 }
+            inhal {
+                buf = buf $0 "\n"
+                if ($0 ~ /<\/hal>/) {
+                    inhal=0
+                    if (buf ~ /android\.hardware\.keymaster/ && buf ~ /strongbox/) {
+                        next
+                    }
+                    printf "%s", buf
+                }
+                next
+            }
+            { print }
+        ' /tmp/vintf_src/manifest_kalama.xml > /tmp/vintf_src/manifest.xml
+        rm -f /tmp/vintf_src/manifest_kalama.xml
+    else
+        printf '%s\n' '<manifest version="5.0" type="device" />' > /tmp/vintf_src/manifest.xml
+    fi
+    mount --bind /tmp/vintf_src /vendor/etc/vintf && echo "vintf overlay bound (manifest_kalama -> manifest.xml, strongbox stripped)"
+fi
+
+# 3. keystore2 prereqs + mount efs/persist RO for fast KeyMint TA load
+mkdir -p /tmp/misc/keystore /metadata/keystore /data/vendor/keymaster 2>/dev/null
+for spec in efs:/mnt/vendor/efs persist:/mnt/vendor/persist; do
+    name=${spec%%:*}; mp=${spec##*:}
+    mkdir -p "$mp" 2>/dev/null
+    if ! grep -q " $mp " /proc/mounts 2>/dev/null; then
+        dev=$(ls /dev/block/by-name/$name /dev/block/bootdevice/by-name/$name 2>/dev/null | head -1)
+        [ -n "$dev" ] && mount -t ext4 -o ro "$dev" "$mp" 2>/dev/null \
+            && echo "efs-prov: mounted $name ($dev) ro -> $mp"
+    fi
+done
+mkdir -p /mnt/vendor/efs/DAK 2>/dev/null
+setprop sys.boot_completed 1
+setprop apexd.status activated
+
+# 3a. Set identity/crypto props from the mounted GZL3 system/vendor build.prop
+RP=/system/bin/resetprop
+SYS_BP=/decrypt/system/build.prop
+VEN_BP=/vendor/build.prop
+REL=$(prop_from "$SYS_BP" ro.build.version.release)
+FP=$(prop_from "$SYS_BP" ro.system.build.fingerprint)
+BTYPE=$(prop_from "$SYS_BP" ro.system.build.type)
+BTAGS=$(prop_from "$SYS_BP" ro.system.build.tags)
+SPATCH=$(prop_from "$SYS_BP" ro.build.version.security_patch)
+VPATCH=$(prop_from "$VEN_BP" ro.vendor.build.security_patch)
+[ -n "$REL" ]    && "$RP" ro.build.version.release "$REL" 2>/dev/null
+[ -n "$FP" ]     && "$RP" ro.build.fingerprint "$FP" 2>/dev/null
+[ -n "$BTYPE" ]  && "$RP" ro.build.type "$BTYPE" 2>/dev/null
+[ -n "$BTAGS" ]  && "$RP" ro.build.tags "$BTAGS" 2>/dev/null
+[ -n "$SPATCH" ] && "$RP" ro.build.version.security_patch "$SPATCH" 2>/dev/null
+[ -n "$VPATCH" ] && "$RP" ro.vendor.build.security_patch "$VPATCH" 2>/dev/null
+"$RP" ro.crypto.dm_default_key.options_format.version 2 2>/dev/null || setprop ro.crypto.dm_default_key.options_format.version 2
+"$RP" ro.crypto.set_dun true 2>/dev/null || setprop ro.crypto.set_dun true
+echo "props: rel=$(getprop ro.build.version.release) dm_fmt=$(getprop ro.crypto.dm_default_key.options_format.version) fp=$(getprop ro.build.fingerprint)"
+
+# 4. Hand /dev/binder and /dev/hwbinder to GZL3 servicemanager + hwservicemanager
+setprop ctl.stop keystore2 2>/dev/null || true
+setprop ctl.stop hwservicemanager 2>/dev/null || true
+setprop ctl.stop servicemanager 2>/dev/null || true
+n=0; while [ "$n" -lt 30 ] && [ "$(getprop init.svc.servicemanager)" = "running" ]; do
+    n=$((n + 1)); sleep 0.1
+done
+
+start_svc() { setprop ctl.start "$1"; echo "ctl.start $1"; }
+wait_run() {
+    n=0; while [ "$n" -lt 80 ] && [ "$(getprop init.svc.$1)" != "running" ]; do
+        n=$((n + 1)); sleep 0.1
+    done
+}
+
+# Also ensure /odm stays mounted (in case TWRP unmounted it after step 1)
+if [ -e /dev/block/mapper/odm ] && ! grep -qE " /odm " /proc/mounts 2>/dev/null; then
+    /system/bin/toybox mount -o ro /dev/block/mapper/odm /odm 2>/dev/null && echo "/odm re-mounted before servicemanager"
+fi
+# 5. Bring up GZL3 security stack (NO decrypt-bootctl needed on A-only dm1q)
+start_svc decrypt-servicemanager
+n=0; while [ "$n" -lt 60 ] && [ "$(getprop servicemanager.ready)" != "true" ]; do
+    n=$((n + 1)); sleep 0.1
+done
+echo "sm ready=$(getprop servicemanager.ready) (~$((n * 100))ms)"
+
+start_svc decrypt-hwservicemanager
+wait_run decrypt-hwservicemanager
+
+start_svc decrypt-apexservice
+wait_run decrypt-apexservice
+
+start_svc decrypt-qseecomd
+n=0; while [ "$n" -lt 48 ]; do
+    logcat -d -b all 2>/dev/null | grep -q "QSEECOM DAEMON RUNNING" && { echo "qseecomd: TEE up (~$((n * 250))ms)"; break; }
+    n=$((n + 1)); sleep 0.25
+done
+[ "$n" -ge 48 ] && echo "qseecomd: poll TIMEOUT (proceeding)"
+
+# Defer hermesd until AFTER DE pass 1 unlocks /data/vendor/gatekeeper/.weaver_support
+mkdir -p /tmp/hermes_gk /mnt/vendor/efs/hermes 2>/dev/null
+setprop ctl.stop decrypt-hermes 2>/dev/null || true
+
+# KeyMint startup with VINTF-ready backoff
+sleep 1.5
+KM_DONE="Adding SKeymint.*services is done"
+km_base=$(logcat -d -b all 2>/dev/null | grep -cE "$KM_DONE")
+km_ok=0
+for attempt in 1 2 3 4 5 6 7 8; do
+    start_svc decrypt-keymint
+    j=0
+    while [ "$j" -lt 32 ]; do
+        [ "$(logcat -d -b all 2>/dev/null | grep -cE "$KM_DONE")" -gt "$km_base" ] && { km_ok=1; break; }
+        [ "$(getprop init.svc.decrypt-keymint)" = "stopped" ] && break
+        j=$((j + 1)); sleep 0.05
+    done
+    [ "$km_ok" = 1 ] && { echo "keymint registered on attempt $attempt"; break; }
+    km_ms=$((attempt * 400))
+    setprop ctl.stop decrypt-keymint 2>/dev/null
+    sleep $((km_ms / 1000)).$(printf '%03d' $((km_ms % 1000)))
+done
+[ "$km_ok" = 1 ] || echo "WARN: keymint did not register after 8 attempts"
+
+HS_RE="computeSharedSecret: ret 0|Shared secret negotiation concluded"
+hs_base=$(logcat -d -b all 2>/dev/null | grep -cE "$HS_RE")
+start_svc decrypt-keystore2
+
+echo "waiting for KeyMint TA warm-up..."
+w=0
+while [ "$w" -lt 300 ]; do
+    [ "$(logcat -d -b all 2>/dev/null | grep -cE "$HS_RE")" -gt "$hs_base" ] && break
+    w=$((w + 1)); sleep 0.2
+done
+echo "keymint TA warm after ~$((w / 5))s (handshake $([ "$w" -lt 300 ] && echo seen || echo TIMEOUT))"
+
+start_svc decrypt-vold
+wait_run decrypt-vold
+sleep 1
+
+# 6. Metadata decrypt via GZL3 vdc (WITH MANDATORY PRISTINE SNAPSHOT & RESTORE)
+USERDATA=$(ls /dev/block/by-name/userdata /dev/block/bootdevice/by-name/userdata \
+              /dev/block/platform/soc/1d84000.ufshc/by-name/userdata 2>/dev/null | head -1)
+KDIR=/metadata/vold/metadata_encryption/key
+BDIR=/metadata/sec_backup/metadata_encryption/key
+PSNAP=/metadata/_pristine_metakey
+
+if [ ! -e "$PSNAP/.captured" ] && ! grep -qE " /data " /proc/mounts 2>/dev/null; then
+    rm -rf "$PSNAP" 2>/dev/null; mkdir -p "$PSNAP"
+    cp -a "$KDIR" "$PSNAP/primary" 2>/dev/null
+    cp -a "$BDIR" "$PSNAP/backup"  2>/dev/null
+    touch "$PSNAP/.captured"
+    sync
+    echo "[pristine key snapshot captured -> $PSNAP]"
+fi
+
+ROTCACHE=/metadata/_rot_cache
+if [ -e "$KDIR/rot" ] && ! grep -qE " /data " /proc/mounts 2>/dev/null; then
+    cur=""
+    if [ -s "$ROTCACHE" ]; then
+        c=$(tr -dc '0-9a-fA-F' < "$ROTCACHE" 2>/dev/null)
+        [ "${#c}" = "32" ] && cur="$c" && echo "[ROT sync: cached $cur]"
+    fi
+    if [ -z "$cur" ]; then
+        echo "[ROT sync: probing current ROT]"
+        lrun "$SYS/system/bin/vdc" cryptfs mountFstab "$USERDATA" /data false "" >/dev/null 2>&1
+        if ! grep -qE " /data " /proc/mounts 2>/dev/null; then
+            cur=$(logcat -d -b all 2>/dev/null | grep "getRotStr rot value" | tail -1 | sed 's/.*value : *//' | tr -dc '0-9a-fA-F')
+            [ "${#cur}" = "32" ] && printf '%s' "$cur" > "$ROTCACHE"
+        fi
+    fi
+    if [ "${#cur}" = "32" ]; then
+        esc=$(echo "$cur" | sed 's/\(..\)/\\x\1/g')
+        [ -e "$KDIR/rot.orig" ] || cp -a "$KDIR/rot" "$KDIR/rot.orig" 2>/dev/null
+        [ -e "$BDIR/rot.orig" ] || cp -a "$BDIR/rot" "$BDIR/rot.orig" 2>/dev/null
+        printf "$esc" > "$KDIR/rot"
+        [ -d "$BDIR" ] && printf "$esc" > "$BDIR/rot"
+        echo "ROT synced temporarily: $cur"
+    fi
+fi
+
+mt=0
+while [ "$mt" -lt 5 ]; do
+    grep -qE " /data " /proc/mounts 2>/dev/null && break
+    lrun "$SYS/system/bin/vdc" cryptfs mountFstab "$USERDATA" /data false "" 2>&1
+    m=0; while [ "$m" -lt 30 ]; do grep -qE " /data " /proc/mounts 2>/dev/null && break; m=$((m + 1)); sleep 0.1; done
+    grep -qE " /data " /proc/mounts 2>/dev/null && break
+    mt=$((mt + 1)); [ "$mt" -lt 5 ] && sleep 3
+done
+
+KS2_DB=/data/misc/keystore/persistent.sqlite
+KS2_SNAP=/tmp/.ks2_snap.db
+rm -f "$KS2_SNAP" 2>/dev/null
+
+if grep -qE " /data " /proc/mounts 2>/dev/null; then
+    echo "SUCCESS: /data mounted"
+    "$RP" ro.crypto.fs_crypto_blkdev /dev/block/mapper/userdata 2>/dev/null \
+        || setprop ro.crypto.fs_crypto_blkdev /dev/block/mapper/userdata
+
+    mkdir -p /sdcard "/Internal Storage" 2>/dev/null
+    if [ -d /data/media/0 ]; then
+        mountpoint -q /sdcard 2>/dev/null \
+            || /system/bin/toybox mount --bind /data/media/0 /sdcard 2>/dev/null || true
+        mountpoint -q "/Internal Storage" 2>/dev/null \
+            || /system/bin/toybox mount --bind /data/media/0 "/Internal Storage" 2>/dev/null || true
+    fi
+else
+    echo "FAIL: /data not mounted"
+    rm -f "$ROTCACHE" 2>/dev/null
+fi
+
+# 6a. FBE layer (Pass 1: DE -> shield persistent.sqlite -> hermesd gated -> Pass 2: CE)
+if grep -qE " /data " /proc/mounts 2>/dev/null \
+   && [ -e /data/unencrypted/key/keymaster_key_blob ] \
+   && [ -x /system/bin/de_keyinstall ]; then
+    echo "----- FBE pass 1: install DE keys -----"
+    lrun /system/bin/de_keyinstall 2>&1
+    echo "fscrypt keyring now: $(cat /proc/keys 2>/dev/null | grep -c fscrypt) key(s)"
+
+    # Shield persistent.sqlite from recovery keystore2
+    if [ -f "$KS2_DB" ] && cp -a "$KS2_DB" "$KS2_SNAP" 2>/dev/null; then
+        mount --bind "$KS2_SNAP" "$KS2_DB" 2>/dev/null \
+            && echo "ks2-db-protected: bind-mount active"
+    fi
+
+    # Start hermesd ONLY if gatekeeper markers resolve post-DE (prevents Weaver wipe)
+    km_hermes_up=0
+    if [ -e /data/vendor/gatekeeper/.weaver_support ] || [ -e /data/vendor/gatekeeper/.coldboot ]; then
+        start_svc decrypt-hermes
+        km_hermes_up=1
+        echo "hermes/Weaver started (marker present -> eSE safe)"
+    else
+        echo "hermes/Weaver SKIPPED (gatekeeper markers absent -> avoiding eSE wipe)"
+    fi
+
+    if [ "$km_hermes_up" = 1 ]; then
+        n=0; while [ "$n" -lt 30 ] && [ "$(getprop init.svc.decrypt-hermes)" != "running" ]; do
+            n=$((n + 1)); sleep 0.1
+        done
+        sleep 1
+        echo "----- FBE pass 2: CE unlock (no PIN / empty-LSKF) -----"
+        lrun /system/bin/de_keyinstall 2>&1
+        echo "fscrypt keyring now: $(cat /proc/keys 2>/dev/null | grep -c fscrypt) key(s)"
+    fi
+fi
+
+# Stop keystore2 to release /data and remove persistent.sqlite shield
+if [ "$(getprop init.svc.decrypt-keystore2)" = "running" ]; then
+    setprop ctl.stop decrypt-keystore2
+    echo "keystore2 stopped"
+fi
+if [ -f "$KS2_SNAP" ]; then
+    /system/bin/toybox umount "$KS2_DB" 2>/dev/null || true
+    rm -f "$KS2_SNAP" 2>/dev/null
+    echo "ks2-db shield removed"
+fi
+
+# CRITICAL SAFETY: ALWAYS restore pristine /metadata key dir before exit
+if [ -e "$PSNAP/.captured" ]; then
+    for f in keymaster_key_blob rot secdiscardable encrypted_key version encrypt_done; do
+        [ -e "$PSNAP/primary/$f" ] && cp -a "$PSNAP/primary/$f" "$KDIR/$f" 2>/dev/null
+    done
+    for f in keymaster_key_blob rot integrity secdiscardable encrypted_key version encrypt_done; do
+        [ -e "$PSNAP/backup/$f" ] && cp -a "$PSNAP/backup/$f" "$BDIR/$f" 2>/dev/null
+    done
+    rm -f "$KDIR/rot.orig" "$BDIR/rot.orig" 2>/dev/null
+    sync
+    echo "pristine metadata key restored -> Android boot safe"
+fi
+
+# Optional display mount of /system_root
+if ! grep -qE " /system_root " /proc/mounts 2>/dev/null && [ -e /dev/block/mapper/system ]; then
+    mkdir -p /system_root 2>/dev/null
+    mount -o ro /dev/block/mapper/system /system_root 2>/dev/null || true
+fi
+
+touch /tmp/.decrypt_done
+echo "===== decrypt done ====="

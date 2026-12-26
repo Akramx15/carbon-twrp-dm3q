@@ -1,0 +1,61 @@
+#!/system/bin/sh
+# TWRP Carbon (dm1q) - Safe OTA pre-flash orchestrator.
+# Called from /cache/recovery/openrecoveryscript before `install <ZIP>`.
+#
+# Steps:
+#   1. Wait for automatic Layer 1+2 (Metadata + DE) decrypt (/tmp/.decrypt_done).
+#   2. Verify the target OTA ZIP exists and is non-empty.
+#   3. Run vendor_teardown to cleanly unmount /vendor + /decrypt(system) before flashing
+#      (prevents EBUSY while keeping /data mounted and DE keys in the kernel keyring).
+
+ZIP_PATH="${1:-/data/misc/unica_ota/staged/update.zip}"
+
+echo "===== UN1CA Carbon OTA Prep ====="
+echo "Target package: $ZIP_PATH"
+
+# 1. Start on-demand decrypt if needed and wait up to 30s
+if [ ! -e /tmp/.decrypt_done ]; then
+    if [ "$(getprop init.svc.decrypt)" != "running" ]; then
+        echo "Starting on-demand decrypt (twrp.decrypt.run=1)..."
+        setprop twrp.decrypt.run 1
+    fi
+    echo "Waiting for decrypt (/tmp/.decrypt_done)..."
+    n=0
+    while [ "$n" -lt 300 ] && [ ! -e /tmp/.decrypt_done ]; do
+        n=$((n + 1))
+        sleep 0.1
+    done
+fi
+
+if [ ! -e /tmp/.decrypt_done ]; then
+    echo "ERROR: timeout waiting for /tmp/.decrypt_done (30s)"
+    exit 1
+fi
+echo "OK: /data decrypted (DE layer ready)"
+
+# 2. Verify OTA ZIP is present and readable
+if [ ! -s "$ZIP_PATH" ]; then
+    echo "ERROR: OTA package missing or empty: $ZIP_PATH"
+    exit 1
+fi
+SZ_BYTES=$(wc -c < "$ZIP_PATH" 2>/dev/null || echo 0)
+echo "OK: package readable ($SZ_BYTES bytes)"
+
+# 3. Cleanly unmount /vendor + /decrypt(system) so updater-script never hits EBUSY
+echo "Releasing /vendor + /system (vendor_teardown)..."
+rm -f /tmp/.vendor_freed 2>/dev/null
+setprop twrp.decrypt.vendor_teardown 1
+n=0
+while [ "$n" -lt 150 ] && [ ! -e /tmp/.vendor_freed ]; do
+    n=$((n + 1))
+    sleep 0.1
+done
+
+if [ ! -e /tmp/.vendor_freed ]; then
+    echo "ERROR: timeout waiting for /tmp/.vendor_freed (15s)"
+    exit 1
+fi
+
+echo "OK: /vendor + /system released"
+echo "UN1CA Carbon OTA: ready to flash $ZIP_PATH"
+exit 0

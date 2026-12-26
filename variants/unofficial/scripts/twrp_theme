@@ -1,0 +1,62 @@
+#!/system/bin/sh
+# TWRP Unofficial (dm1q) - Live theme switcher (OLED <-> Stock TeamWin).
+# Swaps ui.xml, portrait.xml, splash.xml, languages/{en,pt_BR}.xml, AND all twres/images/*.png.
+# Persists selection in /cache/recovery/.twrp_theme when /cache is mounted.
+
+MODE_FILE=/tmp/.twrp_theme_mode
+PERSIST=/cache/recovery/.twrp_theme
+
+apply_mode() {
+    local target="$1"
+    if [ "$target" != "oled" ] && [ "$target" != "stock" ]; then
+        target="oled"
+    fi
+    if [ -e "/twres/ui_${target}.xml" ]; then
+        cp "/twres/ui_${target}.xml" /twres/ui.xml 2>/dev/null || true
+    fi
+    if [ -e "/twres/portrait_${target}.xml" ]; then
+        cp "/twres/portrait_${target}.xml" /twres/portrait.xml 2>/dev/null || true
+    fi
+    if [ -e "/twres/splash_${target}.xml" ]; then
+        cp "/twres/splash_${target}.xml" /twres/splash.xml 2>/dev/null || true
+    fi
+    if [ -e "/twres/languages/en_${target}.xml" ]; then
+        cp "/twres/languages/en_${target}.xml" /twres/languages/en.xml 2>/dev/null || true
+    fi
+    if [ -e "/twres/languages/pt_BR_${target}.xml" ]; then
+        cp "/twres/languages/pt_BR_${target}.xml" /twres/languages/pt_BR.xml 2>/dev/null || true
+    fi
+    if [ -d "/twres/images_${target}" ]; then
+        cp -f "/twres/images_${target}/"* /twres/images/ 2>/dev/null || true
+    fi
+    echo "$target" > "$MODE_FILE"
+    if [ -d /cache/recovery ]; then
+        echo "$target" > "$PERSIST" 2>/dev/null || true
+    fi
+    echo "Theme switched to: $target"
+}
+
+cmd="${1:-toggle}"
+case "$cmd" in
+    oled|stock)
+        apply_mode "$cmd"
+        ;;
+    apply)
+        cur="oled"
+        [ -s "$PERSIST" ] && cur="$(cat "$PERSIST" 2>/dev/null | tr -d ' \r\n')"
+        apply_mode "$cur"
+        ;;
+    toggle|*)
+        cur="oled"
+        if [ -s "$MODE_FILE" ]; then
+            cur="$(cat "$MODE_FILE" 2>/dev/null | tr -d ' \r\n')"
+        elif [ -s "$PERSIST" ]; then
+            cur="$(cat "$PERSIST" 2>/dev/null | tr -d ' \r\n')"
+        fi
+        if [ "$cur" = "stock" ]; then
+            apply_mode "oled"
+        else
+            apply_mode "stock"
+        fi
+        ;;
+esac

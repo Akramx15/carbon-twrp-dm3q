@@ -1,0 +1,91 @@
+# Carbon Recovery (dm1q) - Android 17 / One UI 9 (GZL3) decrypt stack for A-only S23 Base.
+# Imported from /init.recovery.qcom.rc.
+#
+# Usage:
+#   Locked by default on boot (/data stays encrypted; /vendor + /system stay free).
+#   On-demand decrypt: triggered by `carbon_ota_prep` (OTA) or `password` (Manual Decrypt Data):
+#       `setprop twrp.decrypt.run 1`
+#   Manual teardown before flashing vendor/system/OTA: `setprop twrp.decrypt.vendor_teardown 1`
+
+on property:init.svc.vendor.keymint-default=running
+    stop vendor.keymint-default
+
+on property:twrp.decrypt.run=1
+    mkdir /mnt/vendor/efs/DAK 0775 system system
+    chown system system /mnt/vendor/efs/DAK/gakkeybox
+    chmod 0644 /mnt/vendor/efs/DAK/gakkeybox
+    mkdir /data/vendor/keymaster 0775 system system
+    start decrypt
+
+on property:twrp.decrypt.vendor_teardown=1
+    restart decrypt
+
+service decrypt /system/bin/decrypt.sh
+    class main
+    user root
+    group root system
+    seclabel u:r:recovery:s0
+    oneshot
+    disabled
+
+service decrypt-servicemanager /system/bin/hal_run.sh /decrypt/system/bin/servicemanager
+    class core
+    user root
+    group root readproc
+    seclabel u:r:recovery:s0
+    disabled
+
+service decrypt-hwservicemanager /system/bin/hal_run.sh /decrypt_se/bin/hwservicemanager
+    class core
+    user root
+    group root readproc
+    seclabel u:r:recovery:s0
+    disabled
+
+service decrypt-apexservice /system/bin/hal_run.sh /system/bin/apexservice_stub
+    class core
+    user root
+    group system
+    seclabel u:r:recovery:s0
+    disabled
+
+service decrypt-qseecomd /system/bin/hal_run.sh /vendor/bin/qseecomd
+    socket notify-topology stream 660 system drmrpc
+    class main
+    user root
+    group root drmrpc
+    seclabel u:r:recovery:s0
+    disabled
+
+service decrypt-keymint /system/bin/hal_run.sh /vendor/bin/hw/android.hardware.security.keymint-service
+    class main
+    user system
+    group system drmrpc
+    seclabel u:r:recovery:s0
+    disabled
+    oneshot
+
+service decrypt-keystore2 /system/bin/hal_run.sh /decrypt/system/bin/keystore2 /tmp/misc/keystore
+    class main
+    user root
+    group root readproc log
+    seclabel u:r:recovery:s0
+    disabled
+
+service decrypt-vold /system/bin/hal_run.sh /decrypt/system/bin/vold --blkid_context=u:r:recovery:s0 --blkid_untrusted_context=u:r:recovery:s0 --fsck_context=u:r:recovery:s0 --fsck_untrusted_context=u:r:recovery:s0
+    socket vold stream 0660 root mount
+    socket cryptd stream 0660 root mount
+    socket knoxnative stream 0660 root root
+    class core
+    user root
+    group root mount
+    seclabel u:r:recovery:s0
+    disabled
+
+service decrypt-hermes /system/bin/hal_run.sh /vendor/bin/hermesd /tmp/hermes_gk
+    socket hermes_secnvm stream 660 system system
+    class core
+    user root
+    group root system 5678
+    seclabel u:r:recovery:s0
+    disabled

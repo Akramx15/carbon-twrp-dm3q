@@ -1,0 +1,18 @@
+#!/system/bin/sh
+# Carbon Recovery (dm1q) - GUI wrapper for unified vendor+system teardown before flashing.
+
+rm -f /tmp/.vendor_freed 2>/dev/null
+echo "Releasing /vendor and /decrypt(system)..."
+setprop twrp.decrypt.vendor_teardown 1
+n=0
+while [ "$n" -lt 200 ] && [ ! -e /tmp/.vendor_freed ]; do
+    sleep 0.1
+    n=$((n + 1))
+done
+if [ -e /tmp/.vendor_freed ]; then
+    echo "SUCCESS: /vendor + /system unmounted cleanly - safe to flash!"
+    exit 0
+else
+    echo "WARN: teardown timed out - check /tmp/decrypt.log"
+    exit 1
+fi

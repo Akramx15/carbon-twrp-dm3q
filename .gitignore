@@ -1,0 +1,20 @@
+# Sensitive backups & base/output images (never commit!)
+prebuilt/metadata_backup_pc/
+prebuilt/*.img
+out/
+*.img
+*.tar
+*.tar.md5
+*.zip
+
+# Optional local tools (e.g. magiskboot)
+tools/
+
+# Python & OS artifacts
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+*.bak
+*.tmp
+*.log

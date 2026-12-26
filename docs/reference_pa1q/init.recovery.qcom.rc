@@ -1,0 +1,369 @@
+# Copyright (c) 2017-2018,2020-2021 The Linux Foundation. All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#     * Redistributions of source code must retain the above copyright
+#       notice, this list of conditions and the following disclaimer.
+#     * Redistributions in binary form must reproduce the above copyright
+#       notice, this list of conditions and the following disclaimer in the
+#       documentation and/or other materials provided with the distribution.
+#     * Neither the name of The Linux Foundation nor
+#       the names of its contributors may be used to endorse or promote
+#       products derived from this software without specific prior written
+#       permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+# NON-INFRINGEMENT ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+# OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+# WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+# OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+# ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#
+
+on init
+    # to cut charging battery path
+    write /sys/class/power_supply/battery/siop_level 0
+	
+on init
+    write /sys/class/backlight/panel0-backlight/brightness 200
+    # NOTE: do NOT set sys.usb.configfs here.
+    # Our init.recovery.usb.rc builds the g1 gadget itself and gates only on
+    # (sys.usb.config=adb && sys.usb.ffs.ready=1) - it never reads configfs.
+    # The stock GKI generic-ramdisk /system/etc/init/hw/init.rc:201 USB handler
+    # (always present in this vendor_boot recovery) fires on
+    # (config=adb && configfs=1 && ffs.ready=1) and symlinks the SAME f1 / writes
+    # the SAME g1/UDC. With configfs=1 both handlers race every ~1s:
+    #   symlink ... f1 ... failed: File exists
+    #   UDC core: g1: couldn't find an available UDC or it's busy
+    # -> gadget flaps, host never enumerates, adb stays empty. Leaving configfs
+    # unset keeps every stock USB handler dormant so only our handler runs.
+    setprop ro.twrp.vendor_boot true
+    setprop ro.twrp.fastbootd 1
+    setprop ro.boot.fastbootd false
+
+    # MTP OFF at boot, ADB always on, MTP only via the manual Mount-page button.
+    # Why: at startup TWRP's MTP auto-enable (twrp.cpp) is gated by
+    #   (!TW_IS_ENCRYPTED || TW_IS_DECRYPTED) - and on this device /data is still
+    #   FBE-encrypted at that moment (our A16 decrypt.sh finishes LATER, on purpose).
+    #   So the MTP server never actually starts, yet tw_mtp_enabled stays at its
+    #   data.cpp default of 1 -> the Mount button shows "Disable MTP" while MTP is
+    #   really OFF and Windows sees nothing. Toggling it twice was the only fix.
+    # We can't edit TWRP source, so we drive its OWN startup branch from here:
+    #   property_get("mtp.crash_check") != "0"  ->  TWRP sets tw_mtp_enabled=0 and
+    #   calls Disable_MTP() (sys.usb.config="adb", so adbd stays up). Result: MTP
+    #   off, button correctly reads "Enable MTP", and a manual press runs Enable_MTP()
+    #   (which does NOT read mtp.crash_check) AFTER /data is mounted -> clean one-press
+    #   enumeration. Set in `on init` so it is committed long before the recovery
+    #   binary reaches that check. Cost: a cosmetic "MTP Crashed" line in the TWRP
+    #   console log (gui_warn, not a popup). The crash_counter branch would avoid the
+    #   log line but skips Fixup_Time_On_Boot() -> breaks our TARGET_RECOVERY_QCOM_RTC_FIX.
+    setprop mtp.crash_check 1
+
+# vendor.keymint-default (class early_hal, no 'disabled') is auto-started by init when
+# decrypt.sh mounts vendor_a and init reads vendor rc files. It crashes (SIGABRT, status=-3)
+# trying to register before our A16 stack is ready. Property trigger stops it immediately.
+on property:init.svc.vendor.keymint-default=running
+    stop vendor.keymint-default
+
+# Switch all CPUs from the kernel default 'performance' governor to 'walt' at init time.
+# 'performance' (set via cpufreq.default_governor=performance in kernel cmdline) pins all 8
+# Snapdragon 8 Elite cores at their maximum frequency (cpu0-5: 3.5 GHz, cpu6-7: 4.5 GHz)
+# regardless of load. In TWRP recovery there is no thermal-engine running (its .conf is empty
+# in the dump anyway), so nothing proactively manages CPU frequency; the kernel thermal governor
+# only acts at 105°C+. Result: 96-102°C at 4% CPU load (confirmed live on SM-S931B).
+# 'walt' is Qualcomm's production governor used in normal Android on this device: it scales
+# frequency dynamically (idle ~384 MHz, bursts to max when needed) so the decrypt and all
+# other tasks run at full speed when required and the chip stays at ~50°C at rest.
+# 8 individual writes because init `write` does not accept wildcards.
+on init
+    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor walt
+    write /sys/devices/system/cpu/cpu1/cpufreq/scaling_governor walt
+    write /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor walt
+    write /sys/devices/system/cpu/cpu3/cpufreq/scaling_governor walt
+    write /sys/devices/system/cpu/cpu4/cpufreq/scaling_governor walt
+    write /sys/devices/system/cpu/cpu5/cpufreq/scaling_governor walt
+    write /sys/devices/system/cpu/cpu6/cpufreq/scaling_governor walt
+    write /sys/devices/system/cpu/cpu7/cpufreq/scaling_governor walt
+
+on property:ro.boot.usbcontroller=*
+    setprop sys.usb.controller ${ro.boot.usbcontroller}
+    wait /sys/bus/platform/devices/${ro.boot.usb.dwc3_msm:-a600000.ssusb}/mode
+    write /sys/bus/platform/devices/${ro.boot.usb.dwc3_msm:-a600000.ssusb}/mode peripheral
+    wait /sys/class/udc/${ro.boot.usbcontroller} 1
+
+on fs
+    wait /dev/block/platform/soc/${ro.boot.bootdevice}
+    symlink /dev/block/platform/soc/${ro.boot.bootdevice} /dev/block/bootdevice
+	
+	# Mount firmware
+    # apnhlos is mounted FIRST here, so it owns the vfat superblock - vfat has no
+    # on-disk unix perms and a second mount of the same device reuses this sb's
+    # options, so perms MUST be set right here. A bare `mount vfat` inherits init's
+    # umask -> skeymast.mbn lands 0700 root:root, and the Samsung keymint_tee HAL runs
+    # as user *system*: it then can't open the TA ("Failed to open skeymast.mbn" ->
+    # nwd_tz_open failed -> createOperation -49 SECURE_HW_COMMUNICATION_FAILED ->
+    # /data metadata decrypt fails, fail_cause M02R). Use the stock fstab.qcom options:
+    # root:system, owner/group-readable (files 0440, dirs 0550).
+    mkdir /vendor/firmware_mnt
+    mount vfat /dev/block/bootdevice/by-name/apnhlos /vendor/firmware_mnt ro uid=0,gid=1000,fmask=337,dmask=227,context=u:object_r:firmware_file:s0,shortname=lower
+
+    # Wait for vendor partition to be available
+    wait /dev/block/platform/soc/${ro.boot.bootdevice}/by-name/vendor
+    
+    # Create vendor monitoring directory
+    mkdir /tmp/vendor_monitor 0755 root root
+
+    export ANDROID_ROOT /system_root
+
+    # Start vendor partition monitoring early for faster boot
+    exec - root root -- /system/bin/vendor_check.sh 
+   
+    
+# Set vendor monitoring properties
+    setprop vendor.twrp.vendor_check_complete true
+
+
+
+# Vendor partition check service
+service vendor-check /system/bin/vendor_check.sh
+    class main
+    user root
+    group root
+    oneshot
+    disabled
+
+# Vendor partition health check service
+service vendor-health /system/bin/vendor_health.sh
+    class main
+    user root
+    group root
+    oneshot
+    disabled
+
+
+
+on property:vendor.twrp.monitoring=true
+    start vendor-check
+    start vendor-health
+
+# Manual vendor monitoring commands
+on property:vendor.twrp.manual_check=true
+    exec - root root -- /system/bin/vendor_check.sh &
+    exec - root root -- /system/bin/vendor_health.sh &
+
+
+
+on post-fs
+    # boot-hal-1-2 is TWRP's stock HIDL boot@1.2 HAL. It CANNOT run on an A16 device
+    # (no HIDL passthrough impl for boot@1.0/1.1/1.2), so it exits status=1 and init
+    # respawns it every 5s forever (~70 respawns / 6 min, confirmed live on SM-S931B).
+    # Each respawn makes the A12 hwservicemanager re-parse our A16 manifest.xml (v8.0,
+    # which libvintf@4.0 cannot read) -> ~840 lines of "Unrecognized manifest.version 8.0"
+    # + "Could not get passthrough boot@1.0" spam. It is NOT needed: TWRP reads the A/B
+    # slot from /misc (libbootloader_message) + ro.boot.slot_suffix, and vold's IBootControl
+    # need is served by our A16 AIDL decrypt-bootctl. Disabled to clean the logs.
+    # start boot-hal-1-2
+
+
+on boot
+    start health-hal-2-1
+
+    # Release Samsung USB Secure Lock so USB-OTG mode works in recovery
+    wait /sys/class/usb_notify/usb_control/usb_sl 5
+    write /sys/class/usb_notify/usb_control/usb_sl SUNNY_WORK_MODE
+
+    # AUTO-START the A16 decrypt at boot (WIP32). This is needed again now that TWRP
+    # crypto is back on (BoardConfig): TWRP's startup FBE path does waitForService(KeyMint)
+    # and would HANG on the logo (A12 keystore2 SIGSEGV-loops, KeyMint never registers) -
+    # bringing our A16 stack up early makes that wait COMPLETE. It also mounts the metadata
+    # layer + speeds up the whole decrypt. SAFE again: decrypt.sh is non-destructive
+    # (snapshots + restores the pristine metadata key), so Android still boots afterwards.
+    # decrypt.sh waits for TWRP to map the super partitions + settles before swapping in
+    # the A16 servicemanager, so it does not race TWRP's own startup.
+    setprop twrp.decrypt.run 1
+
+# A16 decrypt: run the WHOLE Android-16 security stack from the dump, one version
+# (the A12 wall was: A16 KeyMint can't register in the A12 servicemanager). The stack
+# lives under /decrypt (NOT /mnt - vold tears down /mnt mounts). Auto-started above;
+# can also be re-triggered manually:  setprop twrp.decrypt.run 1
+on property:twrp.decrypt.run=1
+    mkdir /mnt/vendor/efs/DAK 0775 system system
+    chown system system /mnt/vendor/efs/DAK/gakkeybox
+    chmod 0644 /mnt/vendor/efs/DAK/gakkeybox
+    mkdir /data/vendor/keymaster 0775 system system
+    start decrypt
+
+# WIP131: vendor teardown trigger. TWRP's partition.cpp hooks (Unmount /vendor, Flash
+# vendor image) set this prop; decrypt.sh sees it at the top, tears down the stack that
+# holds /vendor (daemons + nested mounts + dm), writes /tmp/.vendor_freed, and exits 0
+# WITHOUT running the decrypt flow. Restore decryption afterwards: setprop twrp.decrypt.run 1
+# WIP136: use `exec` instead of `start decrypt`. `start` does NOT re-launch a oneshot service
+# WIP141: SELinux blocks `exec` (decrypt.sh has label rootfs:s0, init cant domain-transition).
+# `restart` achieves the same unconditional re-launch (stops if running, then starts) AND uses
+# the services `seclabel u:r:recovery:s0` for correct domain transition. Safe: teardown-block
+# in decrypt.sh is idempotent (checks real daemon state before stopping).
+# that is already running (e.g. the initial auto-decrypt from `on boot`), so if a GUI unmount
+# happens WHILE decrypt.sh is still running the decrypt flow, init ignores the `start` command
+# and the hook busy-waits 30s for a marker that never arrives (the running script never enters
+# the teardown block because it already passed the prop check). `exec` unconditionally spawns
+# a fresh decrypt.sh instance that WILL see vendor_teardown=1 and create the marker.
+on property:twrp.decrypt.vendor_teardown=1
+    restart decrypt
+
+# Oneshot orchestrator: mount dump -> VINTF overlay -> stop A12 sm/keystore2 ->
+# start the A16 stack below -> drive the metadata decrypt via the matched A16 vdc.
+service decrypt /system/bin/decrypt.sh
+    class main
+    user root
+    group root system
+    seclabel u:r:recovery:s0
+    oneshot
+    disabled
+
+# A16 servicemanager - claims /dev/binder once the orchestrator stops the A12 one.
+# MUST run as user ROOT: as user system it SIGABRTs immediately (cannot become the
+# binder context manager / set servicemanager.ready). Confirmed live - as root it is
+# stable and sets servicemanager.ready=true; as system it crash-loops on signal 6.
+service decrypt-servicemanager /system/bin/hal_run.sh /decrypt/system/bin/servicemanager
+    class core
+    user root
+    group root readproc
+    seclabel u:r:recovery:s0
+    disabled
+
+# apexservice stub - keystore2 blocks on waitForService("apexservice") during startup
+# (calls IApexService.getActivePackages()); the real apexd can't run in recovery (it
+# crashes on apex activation). This tiny native service (built from device tree, NOT
+# the dump) registers the name and returns an empty package list so keystore2 finishes
+# startup and registers IKeystoreService. Built against libbinder_ndk and run THROUGH
+# hal_run.sh (bootstrap linker + the A16 libbinder_ndk.so from the dump): the C++
+# libbinder addService wire format is not A12<->A16 stable and the A16 servicemanager
+# rejected the A12-marshalled call EX_BAD_PARCELABLE. Verified live 2026-06-14: this
+# wait blocked the whole decrypt chain.
+service decrypt-apexservice /system/bin/hal_run.sh /system/bin/apexservice_stub
+    class core
+    user root
+    group system
+    seclabel u:r:recovery:s0
+    disabled
+
+# qseecomd - stock notify-topology socket + root/drmrpc (TEE daemon KeyMint needs).
+service decrypt-qseecomd /system/bin/hal_run.sh /vendor/bin/qseecomd
+    socket notify-topology stream 660 system drmrpc
+    class main
+    user root
+    group root drmrpc
+    seclabel u:r:recovery:s0
+    disabled
+
+# KeyMint - stock user system, group system drmrpc.
+# WIP123: oneshot so a crash does NOT auto-respawn. The old behaviour let init respawn
+# keymint every ~130ms while the A16 servicemanager was still committing its VINTF manifest
+# (~2s after sm start), so keymint's addService got status=-3 (isVintfDeclared==false) and
+# SIGABRT'd ~11 times before sm was ready. With oneshot, decrypt.sh drives the (re)starts
+# itself and only starts keymint AFTER probing that sm actually answers isDeclared - so
+# keymint comes up ONCE, cleanly. Fewer TZ-touching restarts = cleaner state for the FP TA.
+service decrypt-keymint /system/bin/hal_run.sh /vendor/bin/hw/android.hardware.security.keymint-service
+    class main
+    user system
+    group system drmrpc
+    seclabel u:r:recovery:s0
+    disabled
+    oneshot
+
+# keystore2 - from the dump, DB dir /tmp/misc/keystore (matches TWRP's keystore2.rc).
+service decrypt-keystore2 /system/bin/hal_run.sh /decrypt/system/bin/keystore2 /tmp/misc/keystore
+    class main
+    user root
+    group root readproc log
+    seclabel u:r:recovery:s0
+    disabled
+
+# bootctl - the A16 IBootControl HAL from the dump. vold.mountFstab unconditionally
+# (via cp_needsCheckpoint, NOT the fstab checkpoint= flag) calls
+# waitForService("android.hardware.boot.IBootControl/default") and blocks forever if
+# it's absent - servicemanager can only try a non-existent .recovery variant. Stock
+# binary is /vendor/bin/hw/android.hardware.boot-service.qti (AIDL service over the
+# libboot_control_qti backend in /vendor/lib64; reads the A/B control block from /misc;
+# no TEE/SPU needed). Verified live: launched via the bootstrap linker it registers
+# IBootControl/default and vold passes the wait. Must be up before decrypt-vold.
+service decrypt-bootctl /system/bin/hal_run.sh /vendor/bin/hw/android.hardware.boot-service.qti
+    class core
+    user root
+    group root
+    seclabel u:r:recovery:s0
+    disabled
+
+# vold - THE decrypt driver. init creates its sockets and passes the OPEN fds. The
+# `knoxnative` socket is the one whose absence killed a bare vold launch
+# ("fail to get knoxnative socket -> Critical error occured. close.").
+service decrypt-vold /system/bin/hal_run.sh /decrypt/system/bin/vold --blkid_context=u:r:recovery:s0 --blkid_untrusted_context=u:r:recovery:s0 --fsck_context=u:r:recovery:s0 --fsck_untrusted_context=u:r:recovery:s0
+    socket vold stream 0660 root mount
+    socket cryptd stream 0660 root mount
+    socket knoxnative stream 0660 root root
+    class core
+    user root
+    group root mount
+    seclabel u:r:recovery:s0
+    disabled
+
+# hermesd - Samsung eSE (k250a) Weaver HAL backend, for the user-0 CE layer. The CE key's
+# synthetic password (LSS) is gated by Weaver slot 0; hermesd serves IWeaver/default from
+# the eSE (/dev/k250a) + a TEE hwvault TA. Confirmed live in recovery: the eSE powers on,
+# the TEE TA answers (HV_TZ_CMD_WEAVER_GET_CONFIG ret 0), the slot reads with no throttle,
+# IWeaver registers. It MUST have its stock `hermes_secnvm` control socket or the secnvm
+# service thread exits and stops the whole daemon ("server socket fail -1 -> stop the
+# daemon"). Run as root (proven live - opens /dev/k250a, full caps) through hal_run.sh.
+# Gatekeeper working dir = a TMPFS path (/tmp/hermes_gk), NOT /data/vendor/gatekeeper: we only
+# do read-only Weaver verifies (no persistent gatekeeper NVM needed), and a tmpfs dir lets
+# hermes start EARLY (decrypt.sh starts it right after qseecomd, parallel with the keymint TA)
+# without waiting for /data/vendor to be DE-unlocked - which also kills the old chdir-fail +
+# init-restart race. Verified live 2026-06-16: hermesd registers IWeaver with /tmp/hermes_gk.
+service decrypt-hermes /system/bin/hal_run.sh /vendor/bin/hermesd /tmp/hermes_gk
+    socket hermes_secnvm stream 660 system system
+    class core
+    user root
+    group root system 5678
+    seclabel u:r:recovery:s0
+    disabled
+
+# Auto-remount watcher: TWRP 12.1 cannot mount the A16 FBE /data, so once the user unmounts
+# /data via the GUI they normally can't get it back without a reboot. This long-running loop
+# (remount_watcher) brings it back: when /data is unmounted AND the user presses Mount in the
+# GUI, it remounts the persistent dm-default-key device + re-installs the FBE keys. decrypt.sh
+# starts it (ctl.start) ONLY after the first successful mount, so boot-time mount failures are
+# baselined out. Root for mount + the A16 bootstrap-linker de_keyinstall.
+service decrypt-watcher /system/bin/remount_watcher
+    class main
+    user root
+    group root system
+    seclabel u:r:recovery:s0
+    disabled
+
+# Thermal throttling (WIP84): run the STOCK /vendor/bin/thermal-engine-v2 with our
+# step-wise CPU config. Without it, walt still bursts the prime cluster to 4.5GHz and
+# nothing throttles until the kernel's lone 118C cpu-pause map -> 104-105C under load
+# (e.g. a backup). The engine reads /system/etc/thermal-engine-recovery.conf and actuates
+# the kernel cpufreq cooling devices (cpufreq-cpu0/cpu6) the DTS leaves unmapped, lowering
+# cluster max-freq past 85C and releasing on cooldown - the OFFICIAL Qualcomm mechanism.
+# Needs the A16 /vendor mounted (binary lives there), so decrypt.sh ctl.starts it AFTER the
+# vendor mount, same as decrypt-watcher. Launched DIRECTLY (NOT via hal_run.sh): this is a
+# vendor/A12-side binary linking the stock /vendor/lib64 libs; hal_run.sh forces the A16
+# /decrypt linker + libs first, which ABI-clashes and the daemon dies right after init
+# (verified live - direct launch stays alive, hal_run launch exits). Proven live: 105.5C -> 82.6C.
+service decrypt-thermal /vendor/bin/thermal-engine-v2 -c /system/etc/thermal-engine-recovery.conf
+    class main
+    user root
+    group root system
+    seclabel u:r:recovery:s0
+    disabled
+
+
+   
+
+
