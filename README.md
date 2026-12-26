@@ -1,4 +1,4 @@
-# Carbon Recovery & TWRP Unofficial with Decrypt (`dm1q`)
+# Carbon TWRP & TWRP Unofficial with Decrypt (`dm1q`)
 
 Dual-variant **TWRP custom recovery** with working **Android 17 / One UI 9 (`S911BXXSAGZL3`)** metadata + FBE decryption for the **Samsung Galaxy S23 Base** (`dm1q` / `SM-S911B`, Snapdragon 8 Gen 2, single-slot / A-only partition layout).
 
