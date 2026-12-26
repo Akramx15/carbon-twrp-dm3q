@@ -18,6 +18,16 @@ Dual-variant **TWRP custom recovery** with working **Android 17 / One UI 9 (`S91
 
 Both variants share the exact same **native decryption stack** (`de_keyinstall`, `weaver_hidl_read`, `apexservice_stub`, `libicu_stub.so`) and **safety invariants**.
 
+## Screenshots (TWRP+ v2 on `dm1q`)
+
+| Home — Full OLED | Locked by Default (`/sdcard`) | Advanced Menu |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/01_home_oled.png" width="240" alt="Home Full OLED"> | <img src="docs/screenshots/02_install_locked_oled.png" width="240" alt="Install Zip Locked"> | <img src="docs/screenshots/03_advanced_oled.png" width="240" alt="Advanced Menu"> |
+
+| Decrypt (PIN / Password / Pattern) | Decrypted `/sdcard` | Stock TeamWin Theme |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/04_decrypt_pin_oled.png" width="240" alt="Decrypt PIN/Password"> | <img src="docs/screenshots/05_install_decrypted_oled.png" width="240" alt="Decrypted /sdcard"> | <img src="docs/screenshots/06_home_stock.png" width="240" alt="Stock TeamWin Theme"> |
+
 ## Quick Start
 
 1. Place your base stock TWRP image at `prebuilt/recovery_stock_twrp_dm1q.img` (or pass `--stock-img <path>`).
