@@ -1,6 +1,6 @@
 # Carbon Recovery & TWRP Unofficial with Decrypt (`dm1q`)
 
-Dual-variant **TWRP custom recovery** with working **Android 17 / One UI 9 (`S911BXXSAGZL3`)** metadata + FBE decryption for the **Samsung Galaxy S23 Base** (`dm1q` / `SM-S911B`, Snapdragon 8 Gen 2, A-only).
+Dual-variant **TWRP custom recovery** with working **Android 17 / One UI 9 (`S911BXXSAGZL3`)** metadata + FBE decryption for the **Samsung Galaxy S23 Base** (`dm1q` / `SM-S911B`, Snapdragon 8 Gen 2, single-slot / A-only partition layout).
 
 > Repacks a stock TWRP `recovery.img` using `magiskboot` — no full AOSP/TWRP source tree required.
 
@@ -107,4 +107,4 @@ Run `./build.sh --help` to see all options.
 
 - Reference decryption architecture inspired by `naden01/android_device_samsung_pa1q` (branch `S25`).
 - Built on top of Team Win Recovery Project (TWRP) for `dm1q`.
-- Licensed under **GPL-3.0-or-later** — see [LICENSE](LICENSE).
+- Licensed under **ARGNL (ALRI Group No License v2)** — see [LICENSE](LICENSE) ([alrigroup/licenses](https://github.com/alrigroup/licenses/blob/main/LICENSE-ARGNL)).
