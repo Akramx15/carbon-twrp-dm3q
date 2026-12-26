@@ -102,6 +102,11 @@ if ! grep -qE " /metadata " /proc/mounts 2>/dev/null; then
     grep -qE " /metadata " /proc/mounts 2>/dev/null && echo "/metadata mounted ($MD, ext4)" \
         || echo "WARN: /metadata NOT mounted"
 fi
+if grep -qE " /metadata [^ ]+ [^ ]*ro(,| )" /proc/mounts 2>/dev/null; then
+    /system/bin/toybox mount -o remount,rw /metadata 2>/dev/null \
+        && echo "/metadata remounted rw" \
+        || echo "WARN: failed to remount /metadata rw"
+fi
 
 SYS=/decrypt
 SE=/decrypt_se
