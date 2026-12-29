@@ -143,6 +143,7 @@ for f in \
     "$VAR/scripts/twrp_teardown_ui" \
     "$VAR/scripts/init.recovery.twrp_decrypt.rc" \
     "$VAR/scripts/init.recovery.qcom.rc" \
+    "$PROJ/scripts/recovery.fstab.sm8550" \
     "$VAR/twres/ui_oled.xml" \
     "$VAR/twres/ui_stock.xml" \
     "$VAR/twres/splash_oled.xml" \
@@ -219,6 +220,7 @@ echo "=== 2. Build magiskboot cpio command list ==="
 CMDS=(
     "add 0750 init.recovery.qcom.rc $VAR/scripts/init.recovery.qcom.rc"
     "add 0750 init.recovery.twrp_decrypt.rc $VAR/scripts/init.recovery.twrp_decrypt.rc"
+    "add 0644 system/etc/recovery.fstab $PROJ/scripts/recovery.fstab.sm8550"
     "add 0755 system/bin/hal_run.sh $VAR/scripts/hal_run.sh"
     "add 0755 system/bin/decrypt.sh $VAR/scripts/decrypt.sh"
     "add 0755 system/bin/run_de_keyinstall.sh $VAR/scripts/run_de_keyinstall.sh"
@@ -297,6 +299,7 @@ cd "$VDIR"
 VERIFY_LIST=(
     init.recovery.qcom.rc
     init.recovery.twrp_decrypt.rc
+    system/etc/recovery.fstab
     system/bin/hal_run.sh
     system/bin/decrypt.sh
     system/bin/run_de_keyinstall.sh

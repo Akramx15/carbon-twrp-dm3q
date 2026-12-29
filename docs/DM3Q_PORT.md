@@ -90,12 +90,44 @@ The repacked images intentionally replace the stock `dm3q` `init.recovery.qcom.r
   - `resetprop` path falls back to `/sbin/resetprop` if `/system/bin/resetprop` is not executable.
   - Fingerprint lookup falls back from `ro.system.build.fingerprint` to `ro.build.fingerprint`.
   - **All safety invariants preserved unchanged:** `/metadata` ext4 mount + `remount,rw`, pristine `/metadata` key snapshot & unconditional restore, `persistent.sqlite` tmpfs bind-mount shield, gated `hermesd` after `.weaver_support`/`.coldboot`, keyring-only `de_keyinstall`, `vendor_teardown`, and `chmod 0755` on `/tmp/vndk33`, `/tmp/km_shims`, `/decrypt`, `/decrypt_se`, and `/tmp/vintf_src`.
+- **`scripts/hal_run.sh` & `variants/unofficial/scripts/hal_run.sh`**:
+  - Auto-resolves KeyMint binary (`android.hardware.security.keymint-service` on One UI vs `-service-qti` / `.samsung` / `.qti` on EvoX/LineageOS AOSP) and `hwservicemanager` (`/decrypt_se/bin/` vs `/decrypt/system/bin/`).
+  - Builds `LD_LIBRARY_PATH` only from existing directories (adding `/decrypt_se/lib64` for KeyMint and `hermesd`, omitting absent `/tmp/vndk33/lib64`), and conditionally appends `android.hardware.security.keymint-V1-ndk.so` to `LD_PRELOAD` only when present on disk.
+  - Supports `HAL_DRY_RUN=1` + `HAL_*` path overrides for offline mock verification.
+- **`scripts/decrypt.sh` & `variants/unofficial/scripts/decrypt.sh`**:
+  - Log banner reads `ro.product.device` dynamically (fallback: `sm8550`); `mount_ro_part()` tries default, `erofs`, then `ext4`.
+  - Conditional VNDK 33 APEX discovery (`$SE/apex/` and `$SYS/system/apex/`) with **no broken symlinks** in `/tmp/km_shims` on AOSP 15+.
+  - Dual VINTF overlay (`strip_strongbox_xml()`): strips HIDL `@4.0::IKeymasterDevice/strongbox` from **either** `manifest_kalama.xml` (One UI) **or** merged `manifest.xml` (EvoX / LineageOS AOSP), plus any StrongBox fragments in `manifest/*.xml` while preserving `IKeyMintDevice/default` and `IWeaver`.
+  - Trustlet wait loop accepts both `/vendor/firmware_mnt/image/skeymast.mdt` (split) and `skeymast.mbn` (monolithic).
+  - `resetprop` falls back to `/sbin/resetprop`; `fp`, `type`, and `tags` fall back from `ro.system.build.*` to `ro.build.*`, and `sdk`/`vpatch` are logged.
+  - Broadened KeyMint readiness (`KM_DONE` + binder `service check` fallback) and `vdc_mount_data()` arg-error fallback (`false ""` → `false` → 4-arg).
+  - **All safety invariants preserved unchanged:** `/metadata` ext4 mount + `remount,rw`, pristine `/metadata` key snapshot & unconditional restore, `persistent.sqlite` tmpfs bind-mount shield, gated `hermesd` after `/vendor/bin/hermesd` + `.weaver_support`/`.coldboot` (logging only `weaver_files`/`pwd_files` extension counts if skipped), keyring-only `de_keyinstall`, `vendor_teardown`, and `chmod 0755` on `/tmp/vndk33`, `/tmp/km_shims`, `/decrypt`, `/decrypt_se`, and `/tmp/vintf_src`.
+- **`scripts/recovery.fstab.sm8550`**:
+  - Injected as `system/etc/recovery.fstab` (`0644`) in both build scripts, providing `erofs`, `f2fs`, and `ext4` entries for all 7 logical partitions (`system`, `vendor`, `system_ext`, `vendor_dlkm`, `product`, `odm`, `system_dlkm`) while preserving stock `dm3q` `/metadata`, `/data`, and `/misc` lines verbatim.
 - **Helper scripts & init `.rc` files** (`scripts/*`, `variants/unofficial/scripts/*`):
+  - `run_de_keyinstall.sh` includes `/decrypt_se/lib64` and guards `LD_PRELOAD` on `libicu_stub.so`.
+  - `password` warns if `decrypt-hermes` (Weaver) is not running before invoking `run_de_keyinstall.sh`.
   - Generalized `(dm1q)` header comments to `(sm8550: dm1q/dm3q)` and updated `skeymast.mbn` comment in `init.recovery.qcom.rc` to `skeymast.mdt / skeymast.mbn`. Zero functional changes to `init.recovery.qcom.rc` or `init.recovery.*_decrypt.rc`.
-
 - **Verification & live-test helpers:**
-  - `scripts/test_dm3q_port.sh`: Automated offline verification & regression test suite (syntax/XML checks, `dm3q` VINTF StrongBox-stripping unit test, cross-device mismatch guard & `dm1q` regression build when `--dm1q-ref` is supplied, full `dm3q` image/AVB/ramdisk/ELF audit, `.tar`/`.tar.md5`/`SHA256SUMS.txt` verification).
-  - `scripts/dm3q_live_check.sh`: Non-destructive PC-side `adb` helper (`preflight`, `backup-metadata`, `verify-post-decrypt`) for physical `SM-S918B` testing.
+  - `scripts/test_dm3q_port.sh`: Automated offline verification & regression test suite (syntax/XML checks, One UI 9 + EvoX AOSP VINTF StrongBox strip tests, `hal_run.sh` mock One UI 9 / EvoX AOSP dry-run tests, cross-device mismatch guard & `dm1q` regression build when `--dm1q-ref` is supplied, full `dm3q` image/AVB/ramdisk/multi-fs fstab/ELF audit, `.tar`/`.tar.md5`/`SHA256SUMS.txt` verification).
+  - `scripts/dm3q_live_check.sh`: Non-destructive PC-side `adb` helper (`preflight`, `backup-metadata`, `verify-post-decrypt`, and KernelSU/root `android-probe [--print]`).
+
+### 3b. Evolution X / LineageOS AOSP (`bka` A16 / `cnb` A17) & KernelSU Notes
+
+Official `Evolution-X-Devices/device_samsung_sm8550-common` (`bka` / `cnb`) shares the exact same `dm-default-key` + `wrappedkey_v0` encryption policy as One UI 9, but introduces 4 differences handled automatically by this port:
+
+| # | Difference vs One UI 9 | Automatic Fix |
+| --- | --- | --- |
+| 1 | KeyMint binary renamed to `/vendor/bin/hw/android.hardware.security.keymint-service-qti` | `hal_run.sh` auto-resolves `-service` → `-service-qti` (and logs the binary found in `decrypt.sh`). |
+| 2 | VINTF manifests merged into `/vendor/etc/vintf/manifest.xml` (no `manifest_kalama.xml`) with HIDL StrongBox still declared | `strip_strongbox_xml()` strips StrongBox from `manifest_kalama.xml`, merged `manifest.xml`, and any StrongBox fragments in `manifest/*.xml`. |
+| 3 | No `com.android.vndk.v33.apex` on AOSP 15+; vendor blobs patched to `libcrypto-v33.so` / `libcppbor.so`; `keymint-V1-ndk.so` may be absent | `decrypt.sh` skips missing VNDK 33 symlinks (zero broken symlinks); `hal_run.sh` preloads `keymint-V1-ndk.so` only if present, adds `/decrypt_se/lib64`, and falls back to `/decrypt/system/bin/hwservicemanager`. |
+| 4 | `system`, `system_ext`, and `product` built as `ext4` (not `erofs`) | `scripts/recovery.fstab.sm8550` declares `erofs`, `f2fs`, and `ext4` for all 7 logical partitions; `mount_ro_part()` tries default, `erofs`, then `ext4`. |
+
+> [!NOTE]
+> **Weaver vs Gatekeeper CE Unlock Caveat:** Official `Evolution-X-Devices` (`bka`/`cnb`) ships `vendor/bin/hermesd` + `iweaver_v1_manifest.xml` (Weaver-backed CE, supported out of the box when `.weaver_support` / `.coldboot` exist). If an **unofficial** EvoX build removes `hermesd` (Gatekeeper-only, no `.weaver` files in `/data/system_de/0/spblob/`), Layer 1+2 (Metadata + DE) still decrypt cleanly, while Layer 3 (CE PIN/Pattern) would require Gatekeeper support in `de_keyinstall`. Run `android-probe` with KernelSU root before flashing to check your exact ROM.
+
+> [!TIP]
+> **KernelSU Root Is 100% Preserved:** On `dm3q` (`SM-S918B`), `recovery` (`109,051,904` B) is a dedicated partition physically separate from `boot` (`100,663,296` B) and `init_boot` (`8,388,608` B). Flashing TWRP to `recovery` does NOT touch KernelSU.
 
 ---
 
@@ -124,30 +156,55 @@ Outputs are written to `out/`:
 > [!CAUTION]
 > Always back up your currently working recovery image **and** `/metadata` before testing a new recovery image on a physical device. Keep a known-good stock TWRP `.tar` handy in case you need to revert via Download Mode / Odin.
 
-### Pre-Flash Backups & Preflight (`scripts/dm3q_live_check.sh`)
+### Pre-Flash Backups, KernelSU Android Probe, & Preflight (`scripts/dm3q_live_check.sh`)
 
-From an existing working TWRP shell on `SM-S918B` (non-destructive, read-only):
+1. **From booted Evolution X / AOSP Android with KernelSU root** (via PC `adb` or directly in Termux):
 
-```sh
-./scripts/dm3q_live_check.sh preflight
-./scripts/dm3q_live_check.sh backup-metadata
-# Also save a full raw recovery backup:
-adb shell "dd if=/dev/block/by-name/recovery of=/tmp/recovery_backup.img bs=4M"
-adb pull /tmp/recovery_backup.img .
-```
+   ```sh
+   # Via PC ADB:
+   ./scripts/dm3q_live_check.sh android-probe
+
+   # Or print the standalone Termux script and run as root on the phone:
+   ./scripts/dm3q_live_check.sh android-probe --print
+   ```
+
+   Back up your current `recovery` image and `/metadata` key dir from Android (`su`):
+
+   ```sh
+   su -c "dd if=/dev/block/by-name/recovery of=/sdcard/Download/recovery_backup_dm3q.img bs=4M && sync"
+   su -c "tar -C /metadata -czf /sdcard/Download/metadata_key_backup_dm3q.tar.gz vold/metadata_encryption/key sec_backup/metadata_encryption/key 2>/dev/null || tar -C /metadata -czf /sdcard/Download/metadata_key_backup_dm3q.tar.gz vold/metadata_encryption/key"
+   ```
+
+   *(Treat `metadata_key_backup_dm3q.tar.gz` as private sensitive data and copy it off the device; do NOT share or commit it.)*
+
+2. **From an existing working TWRP shell on `SM-S918B`** (non-destructive, read-only):
+
+   ```sh
+   ./scripts/dm3q_live_check.sh preflight
+   ./scripts/dm3q_live_check.sh backup-metadata
+   # Also save a full raw recovery backup:
+   adb shell "dd if=/dev/block/by-name/recovery of=/tmp/recovery_backup.img bs=4M"
+   adb pull /tmp/recovery_backup.img .
+   ```
 
 *(Backup directory defaults to `prebuilt/metadata_backup_pc/dm3q_<timestamp>`, which is git-ignored. Treat key backups as sensitive and never share them publicly.)*
 
 ### Flashing Options
 
-1. **Existing TWRP (image flash):**
+1. **Direct flash via KernelSU root (Termux or `adb` on booted Android):**
+   - Flashing ONLY the `recovery` partition does **NOT** modify `boot` or `init_boot`, so KernelSU root is preserved.
+   ```sh
+   su -c "dd if=/sdcard/Download/recovery_twrp_unofficial_decrypt_dm3q.img of=/dev/block/by-name/recovery bs=4M && sync"
+   su -c "reboot recovery"
+   ```
+2. **Existing TWRP (image flash):**
    - Copy `recovery_carbon_dm3q.img` or `recovery_twrp_unofficial_decrypt_dm3q.img` to device/OTG, then **Install → Install Image → select `.img` → Recovery**.
-2. **`adb` / `dd` (from existing TWRP or root Android shell):**
+3. **`adb` / `dd` (from existing TWRP):**
    ```sh
    adb push out/recovery_twrp_unofficial_decrypt_dm3q.img /tmp/recovery_new.img
    adb shell "dd if=/tmp/recovery_new.img of=/dev/block/by-name/recovery bs=4M && sync"
    ```
-3. **Odin (AP slot `.tar.md5` recommended, or `.tar`):**
+4. **Odin (AP slot `.tar.md5` recommended, or `.tar`):**
    - Reboot to Download Mode (`Vol Up + Vol Down` while connecting USB).
    - Load `out/twrp_unofficial_decrypt_dm3q.tar.md5` or `out/recovery_carbon_dm3q.tar.md5` (or the `.tar`) into the **AP** slot.
    - Disable **Auto Reboot** if you want to boot directly into recovery (`Power + Vol Down` to exit Download Mode, immediately hold `Power + Vol Up` with USB connected).
@@ -164,17 +221,17 @@ adb pull /tmp/recovery_backup.img .
   - [ ] Banner shows `dm3q` (from `ro.product.device`).
   - [ ] `/metadata mounted (... ext4)` (and remounted `rw` if initially `ro`).
   - [ ] `linker=ok vendor=ok trustlet=ok` (`skeymast.mdt` or `skeymast.mbn` accessible under `/vendor/firmware_mnt/image/`).
-  - [ ] `vndk33 apex mounted` and `vintf overlay bound (manifest_kalama -> manifest.xml, strongbox stripped)`.
-  - [ ] `props:` line shows valid Android release, `dm_fmt=2`, and `fp=` populated (non-empty).
+  - [ ] One UI 9: `vndk33 apex mounted` and `vintf overlay bound (manifest_kalama -> manifest.xml, strongbox stripped)`. EvoX / AOSP 15+: `vndk33 apex absent (AOSP 15+ / patched vendor libs mode)` and `vintf overlay bound (manifest.xml in-place (AOSP), strongbox stripped)`.
+  - [ ] `props:` line shows valid Android release, `sdk=`, `vpatch=`, `dm_fmt=2`, and `fp=` populated (non-empty).
   - [ ] `sm ready=true`, `hwservicemanager` running, `qseecomd: TEE up`.
-  - [ ] `keymint registered` and `keymint TA warm` (handshake seen).
+  - [ ] `keymint binary:` shows `-service` (One UI) or `-service-qti` (EvoX/LineageOS); `keymint registered` (or binder check verified) and `keymint TA warm` (handshake seen).
   - [ ] `[pristine key snapshot captured -> /metadata/_pristine_metakey]` and `SUCCESS: /data mounted`.
   - [ ] `de_keyinstall` DE pass succeeds; `ks2-db-protected: bind-mount active`.
-  - [ ] `hermes/Weaver started (marker present -> eSE safe)` (confirm `.weaver_support` or `.coldboot` present — do NOT bypass gating).
+  - [ ] `hermes/Weaver started (marker present -> eSE safe)` (if skipped, inspect `spblob summary: weaver_files=N pwd_files=M` — do NOT bypass gating).
   - [ ] `weaver_hidl_read` / CE unlock succeeds with your LSKF and `/sdcard` lists decrypted files.
   - [ ] `keystore2 stopped`, `ks2-db shield removed`, and `pristine metadata key restored -> Android boot safe`.
 - [ ] **Teardown test:** Run `vendor_teardown` (GUI button or `adb shell "setprop twrp.decrypt.vendor_teardown 1"`), verify `/tmp/.vendor_freed` is created and `/vendor`, `/decrypt`, `/decrypt_se`, `/odm`, `/tmp/vndk33`, `/vendor/firmware_mnt`, `/vendor/etc/vintf`, and `/system_root` are unmounted.
-- [ ] **Normal Android boot check:** Reboot to **System** and confirm One UI boots normally with lockscreen, biometrics, Samsung Wallet/Knox-independent features, and user data intact.
+- [ ] **Normal Android boot check:** Reboot to **System** and confirm One UI / Evolution X boots normally with KernelSU root, lockscreen, biometrics, and user data intact.
 
 ---
 
@@ -184,13 +241,13 @@ Built with `./build.sh --device dm3q --variant all --tar` (manifest saved to `ou
 
 | File | Size (bytes) | SHA-256 | Notes / AVB Headroom |
 | --- | --- | --- | --- |
-| `out/recovery_carbon_dm3q.img` | `109,051,904` | `29afb7295af0b5814323641f99033e91f75ff500a3e63639a54473873c45941e` | `AVBf` v1.0 at `0x67fffc0`, `orig_sz=0x53f3010`, `vb_off=0x53f4000`, `vb_sz=0x840`, `AVB0=yes`, `SEANDROIDENFORCE=yes`, **20.04 MiB** (`21,018,496` B) headroom |
-| `out/recovery_carbon_dm3q.tar` | `109,056,000` | `b0778b24f4326e55fd7c32b61f1bc964771a7dcda8941cb404a93098d805c6a6` | Odin AP `ustar` archive (`recovery.img` at root) |
-| `out/recovery_carbon_dm3q.tar.md5` | `109,056,059` | `7459db9797303592effde546691a2bf631b76594554a519ee8a46ca8d60b3bca` | Odin AP MD5-verified archive (MD5 `70093a9aa397faf231bd31c120f4df81`) |
-| `out/recovery_twrp_unofficial_decrypt_dm3q.img` | `109,051,904` | `da418f2658b138bc492306784ebc6abd85670d33037a62c51746f4e00509c87f` | `AVBf` v1.0 at `0x67fffc0`, `orig_sz=0x53e6010`, `vb_off=0x53e7000`, `vb_sz=0x840`, `AVB0=yes`, `SEANDROIDENFORCE=yes`, **20.10 MiB** (`21,071,744` B) headroom |
-| `out/twrp_unofficial_decrypt_dm3q.tar` | `109,056,000` | `1e4342030f84db419add7512f98dd222a0c10d7f3542971917e36e0ba54404f0` | Odin AP `ustar` archive (`recovery.img` at root) |
-| `out/twrp_unofficial_decrypt_dm3q.tar.md5` | `109,056,067` | `3c8588dac21880fef32e8310256aae8c38adfaf03baaae752108e7f22ab7d5d6` | Odin AP MD5-verified archive (MD5 `541be2ddb659f305614508a6e0b2463b`) |
+| `out/recovery_carbon_dm3q.img` | `109,051,904` | `5caa8d3e1aa0ca451f537cca1a1c663ec5d3cd862b7ef3fec832ca2151dea866` | `AVBf` v1.0 at `0x67fffc0`, `orig_sz=0x53f4010`, `vb_off=0x53f5000`, `vb_sz=0x840`, `AVB0=yes`, `SEANDROIDENFORCE=yes`, **20.04 MiB** (`21,014,400` B) headroom |
+| `out/recovery_carbon_dm3q.tar` | `109,056,000` | `bc2008d17d61e773a1cda3b314e72359abd8e592536584aa8f9cf35e733770a7` | Odin AP `ustar` archive (`recovery.img` at root) |
+| `out/recovery_carbon_dm3q.tar.md5` | `109,056,059` | `2ee313a953fd8239a938d5b03a48c128dfa218483b24f339ff86bb01fa49fbc2` | Odin AP MD5-verified archive (MD5 `ebd2a38a09ddfa5b9a6df4f95c48273b`) |
+| `out/recovery_twrp_unofficial_decrypt_dm3q.img` | `109,051,904` | `7536349251452568adcf7918caabe1c7aec873615b4989bf60c73cbbcfc1cc07` | `AVBf` v1.0 at `0x67fffc0`, `orig_sz=0x53e7010`, `vb_off=0x53e8000`, `vb_sz=0x840`, `AVB0=yes`, `SEANDROIDENFORCE=yes`, **20.09 MiB** (`21,067,648` B) headroom |
+| `out/twrp_unofficial_decrypt_dm3q.tar` | `109,056,000` | `025b29d1f6fbcf14eda7fc0d16aed3c7acd51e45723c6ccff05583fb829cf7ae` | Odin AP `ustar` archive (`recovery.img` at root) |
+| `out/twrp_unofficial_decrypt_dm3q.tar.md5` | `109,056,067` | `34952466f5eaeda0263ba8e5824223ee07b547a44fb6f5ea06081c24861e091c` | Odin AP MD5-verified archive (MD5 `100f39a59b076280cea2ae5ac01f85a6`) |
 
-- Both variants preserved `HEADER_VER=2`, `NAME=SRPVH05C005`, `KERNEL_FMT=raw` (`42,437,120` B), `RAMDISK_FMT=gzip`, `DTB_SZ=1,705,840`, `RECOV_DTBO_SZ=9,960,914`, `SAMSUNG_SEANDROID`, and `VBMETA` (`AVB0` + `AVBf`), leaving ~`20.0–20.1 MiB` free before the `AVBf` footer without requiring kernel recompression.
-- Verified with `./scripts/test_dm3q_port.sh --dm1q-ref ...`: **`PASS=39 FAIL=0`** (syntax & XML checks, `dm3q` VINTF StrongBox strip test, cross-device guard negative test, `dm1q` regression build, full `dm3q` image/AVB/ramdisk/ELF audit, `.tar`/`.tar.md5` verification, and `(cd out && sha256sum -c SHA256SUMS.txt)`).
+- Both variants preserved `HEADER_VER=2`, `NAME=SRPVH05C005`, `KERNEL_FMT=raw` (`42,437,120` B), `RAMDISK_FMT=gzip`, `DTB_SZ=1,705,840`, `RECOV_DTBO_SZ=9,960,914`, `SAMSUNG_SEANDROID`, and `VBMETA` (`AVB0` + `AVBf`), leaving ~`20.04–20.09 MiB` free before the `AVBf` footer without requiring kernel recompression.
+- Verified with `./scripts/test_dm3q_port.sh`: **`PASS=41 FAIL=0`** (syntax & 25 XML checks, One UI 9 + EvoX AOSP VINTF StrongBox strip tests, `hal_run.sh` mock One UI 9 & EvoX AOSP resolution tests, full `dm3q` image/AVB/ramdisk/multi-fs fstab/ELF audit, `.tar`/`.tar.md5` verification, and `(cd out && sha256sum -c SHA256SUMS.txt)` — Group 3 skipped when no `--dm1q-ref` is passed).
 - *(Note: `.tar` / `.tar.md5` hashes include `recovery.img` copy timestamps, whereas `.img` hashes remain deterministic for the same base image and inputs.)*

@@ -16,6 +16,9 @@ Commands:
   verify-post-decrypt <dir>     Pull /tmp/decrypt.log, inspect fscrypt keys, /data/media/0,
                                 compare live /metadata hashes vs <dir>/SHA256SUMS.txt,
                                 and check vendor_teardown mount/service state
+  android-probe [--print]       Read-only KernelSU/root Android probe (KeyMint, VINTF,
+                                VNDK, hwservicemanager, hermesd/Weaver vs spblob counts);
+                                use --print to output the standalone Termux script
   -h, --help                    Show this help message and exit
 EOF
 }
@@ -143,11 +146,137 @@ cmd_verify_post_decrypt() {
     echo "PASS: /metadata integrity matches backup."
 }
 
+emit_android_probe_script() {
+    cat <<'PROBE'
+#!/system/bin/sh
+# Non-destructive, read-only dm3q Evolution X / AOSP / One UI Android probe.
+# Run as root (KernelSU su / Termux / adb shell su). NEVER reads key bytes, handles, or PINs.
+echo "=== Device & ROM ==="
+for p in ro.product.device ro.product.model ro.build.version.release ro.build.version.sdk \
+         ro.build.fingerprint ro.build.version.security_patch ro.vendor.build.security_patch \
+         ro.hardware.keystore ro.security.keystore.keytype ro.crypto.state ro.crypto.type; do
+    echo "  $p=$(getprop "$p")"
+done
+echo "  kernel=$(uname -r)"
+if command -v ksud >/dev/null 2>&1; then
+    echo "  ksud=$(ksud -V 2>/dev/null || echo present)"
+else
+    echo "  ksud=not-in-PATH"
+fi
+echo "  /data/adb/ksu=$([ -d /data/adb/ksu ] && echo present || echo absent)"
+echo "  su_ver=$(su -v 2>/dev/null || echo unknown)"
+
+echo "=== Partition sizes (bytes) ==="
+for part in recovery boot init_boot metadata; do
+    dev=""
+    for cand in "/dev/block/by-name/$part" "/dev/block/bootdevice/by-name/$part"; do
+        [ -e "$cand" ] && { dev="$cand"; break; }
+    done
+    if [ -n "$dev" ]; then
+        real="$(readlink -f "$dev" 2>/dev/null || echo "$dev")"
+        sz="$(blockdev --getsize64 "$dev" 2>/dev/null || echo unknown)"
+        note=""
+        [ "$part" = "recovery" ] && [ "$sz" = "109051904" ] && note=" (OK: 104 MiB dm3q)"
+        echo "  $part: $real size=$sz$note"
+    else
+        echo "  $part: MISSING"
+    fi
+done
+
+echo "=== Mount filesystem types ==="
+for mp in / /system /system_ext /vendor /product /odm /metadata /data; do
+    line="$(awk -v m="$mp" '$2==m {print $1" fstype="$3" opts="$4}' /proc/mounts 2>/dev/null | head -n 1)"
+    if [ -n "$line" ]; then
+        echo "  $mp: $line"
+    else
+        echo "  $mp: not-mounted"
+    fi
+done
+
+echo "=== KeyMint binaries & vendor crypto libs ==="
+ls -1 /vendor/bin/hw/*keymint* /vendor/bin/hw/*keymaster* 2>/dev/null | sed 's/^/  bin: /' || echo "  bin: none"
+ls -1 /vendor/lib64/*keymint* /vendor/lib64/*libcrypto* /vendor/lib64/*libcppbor* 2>/dev/null | sed 's/^/  lib: /' || echo "  lib: none"
+
+echo "=== VINTF manifests & declared security HALs ==="
+for vf in /vendor/etc/vintf/*.xml /vendor/etc/vintf/manifest/*.xml; do
+    [ -f "$vf" ] || continue
+    flags=""
+    grep -qi "strongbox" "$vf" 2>/dev/null && flags="$flags strongbox"
+    grep -q "IKeyMintDevice" "$vf" 2>/dev/null && flags="$flags IKeyMintDevice"
+    grep -q "IWeaver" "$vf" 2>/dev/null && flags="$flags IWeaver"
+    grep -q "IGatekeeper" "$vf" 2>/dev/null && flags="$flags IGatekeeper"
+    if [ -n "$flags" ]; then
+        echo "  $vf:$flags"
+    else
+        echo "  $vf"
+    fi
+done
+
+echo "=== hwservicemanager & VNDK 33 APEX ==="
+for hm in /system_ext/bin/hwservicemanager /system/bin/hwservicemanager; do
+    echo "  $hm: $([ -e "$hm" ] && echo present || echo absent)"
+done
+for vx in /system_ext/apex/com.android.vndk.v33.apex /system/apex/com.android.vndk.v33.apex; do
+    echo "  $vx: $([ -e "$vx" ] && echo present || echo absent)"
+done
+
+echo "=== hermesd / Weaver vs Gatekeeper (existence & counts ONLY) ==="
+echo "  /vendor/bin/hermesd: $([ -e /vendor/bin/hermesd ] && echo present || echo absent)"
+echo "  init.svc.hermesd=$(getprop init.svc.hermesd)"
+echo "  pidof hermesd=$(pidof hermesd 2>/dev/null || echo none)"
+echo "  .weaver_support=$([ -e /data/vendor/gatekeeper/.weaver_support ] && echo present || echo absent)"
+echo "  .coldboot=$([ -e /data/vendor/gatekeeper/.coldboot ] && echo present || echo absent)"
+if [ -d /data/system_de/0/spblob ]; then
+    c_weaver=0; c_pwd=0; c_spblob=0
+    for f in /data/system_de/0/spblob/*.weaver; do [ -f "$f" ] && c_weaver=$((c_weaver + 1)); done
+    for f in /data/system_de/0/spblob/*.pwd; do [ -f "$f" ] && c_pwd=$((c_pwd + 1)); done
+    for f in /data/system_de/0/spblob/*.spblob; do [ -f "$f" ] && c_spblob=$((c_spblob + 1)); done
+    echo "  spblob counts: weaver=$c_weaver pwd=$c_pwd spblob=$c_spblob"
+else
+    echo "  /data/system_de/0/spblob: absent or unreadable"
+fi
+
+echo "=== /metadata key dirs (existence ONLY) ==="
+for kd in /metadata/vold/metadata_encryption/key /metadata/sec_backup/metadata_encryption/key; do
+    if [ -d "$kd" ]; then
+        echo "  $kd: present (rot=$([ -e "$kd/rot" ] && echo yes || echo no), keymaster_key_blob=$([ -e "$kd/keymaster_key_blob" ] && echo yes || echo no))"
+    else
+        echo "  $kd: absent"
+    fi
+done
+echo "=== Probe complete ==="
+PROBE
+}
+
+cmd_android_probe() {
+    if [ "${1:-}" = "--print" ]; then
+        emit_android_probe_script
+        return 0
+    fi
+    command -v adb >/dev/null 2>&1 || { echo "ERROR: adb not found in PATH" >&2; exit 1; }
+    local state
+    state="$(adb get-state 2>/dev/null || true)"
+    if [ "$state" != "device" ]; then
+        echo "ERROR: expected adb state 'device' (booted Android), got '${state:-disconnected}'" >&2
+        exit 1
+    fi
+    local uid_out
+    uid_out="$(adb shell "su -c id" 2>/dev/null | tr -d '\r' || true)"
+    case "$uid_out" in
+        *uid=0*) ;;
+        *)
+            echo "ERROR: root check failed (expected uid=0 from 'adb shell su -c id', got '${uid_out:-empty}')" >&2
+            exit 1 ;;
+    esac
+    emit_android_probe_script | adb shell "su -c sh" | tr -d '\r'
+}
+
 cmd="${1:-}"
 case "$cmd" in
     preflight) shift; cmd_preflight "$@" ;;
     backup-metadata) shift; cmd_backup_metadata "$@" ;;
     verify-post-decrypt) shift; cmd_verify_post_decrypt "$@" ;;
+    android-probe) shift; cmd_android_probe "$@" ;;
     -h|--help|"") usage; [ -n "$cmd" ] || exit 1 ;;
     *) echo "ERROR: unknown command '$cmd'" >&2; usage >&2; exit 1 ;;
 esac

@@ -133,9 +133,76 @@ else
     fail "UI XML parse check"
 fi
 
-echo "=== Group 2: dm3q VINTF StrongBox-Stripping Unit Test ==="
+echo "=== Group 2: dm3q VINTF StrongBox-Stripping Unit Test (One UI 9 + EvoX AOSP) ==="
 cat > "$TMPDIR/manifest_kalama.xml" <<'EOF'
 <manifest version="5.0" type="device" target-level="7">
+    <hal format="hidl" override="true">
+        <name>android.hardware.keymaster</name>
+        <transport>hwbinder</transport>
+        <version>4.0</version>
+        <interface>
+            <name>IKeymasterDevice</name>
+            <instance>strongbox</instance>
+        </interface>
+        <fqname>@4.0::IKeymasterDevice/strongbox</fqname>
+    </hal>
+    <hal format="aidl" override="true">
+        <name>android.hardware.security.keymint</name>
+        <version>2</version>
+        <interface>
+            <name>IKeyMintDevice</name>
+            <instance>default</instance>
+        </interface>
+        <interface>
+            <name>IRemotelyProvisionedComponent</name>
+            <instance>default</instance>
+        </interface>
+        <fqname>IKeyMintDevice/default</fqname>
+        <fqname>IRemotelyProvisionedComponent/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>vendor.samsung.hardware.keymint</name>
+        <version>2</version>
+        <interface>
+            <name>ISehKeyMintExtension</name>
+            <instance>default</instance>
+        </interface>
+        <fqname>ISehKeyMintExtension/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>vendor.samsung.hardware.keymint</name>
+        <version>2</version>
+        <interface>
+            <name>ISehKeyMintFactory</name>
+            <instance>default</instance>
+        </interface>
+        <fqname>ISehKeyMintFactory/default</fqname>
+    </hal>
+    <hal format="hidl" override="true">
+        <name>android.hardware.weaver</name>
+        <transport>hwbinder</transport>
+        <version>1.0</version>
+        <interface>
+            <name>IWeaver</name>
+            <instance>default</instance>
+        </interface>
+        <fqname>@1.0::IWeaver/default</fqname>
+    </hal>
+</manifest>
+EOF
+
+cat > "$TMPDIR/manifest_evox.xml" <<'EOF'
+<manifest version="5.0" type="device" target-level="7">
+    <hal format="hidl">
+        <name>android.hardware.gatekeeper</name>
+        <transport>hwbinder</transport>
+        <impl level="generic"></impl>
+        <version>1.0</version>
+        <interface>
+            <name>IGatekeeper</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
     <hal format="hidl" override="true">
         <name>android.hardware.keymaster</name>
         <transport>hwbinder</transport>
@@ -194,18 +261,20 @@ EOF
 for variant_script in "$PROJ/scripts/decrypt.sh" "$PROJ/variants/unofficial/scripts/decrypt.sh"; do
     label="${variant_script#$PROJ/}"
     awk_file="$TMPDIR/strip_$(echo "$label" | tr '/' '_').awk"
-    out_xml="$TMPDIR/out_$(echo "$label" | tr '/' '_').xml"
     python3 - "$variant_script" "$awk_file" <<'PY'
 import sys, re, pathlib
 text = pathlib.Path(sys.argv[1]).read_text()
-m = re.search(r"awk '\n(.*?)\n\s*' /tmp/vintf_src/manifest_kalama\.xml", text, re.S)
-assert m, f"awk VINTF strip block not found in {sys.argv[1]}"
+m = re.search(r"strip_strongbox_xml\(\)\s*\{\s*awk '\n(.*?)\n\s*' \"\$1\" > \"\$2\"", text, re.S)
+assert m, f"strip_strongbox_xml awk block not found in {sys.argv[1]}"
 pathlib.Path(sys.argv[2]).write_text(m.group(1) + "\n")
 PY
-    awk -f "$awk_file" "$TMPDIR/manifest_kalama.xml" > "$out_xml"
-    if python3 - "$out_xml" <<'PY'
+    for fixture in manifest_kalama.xml manifest_evox.xml; do
+        out_xml="$TMPDIR/out_${fixture}_$(echo "$label" | tr '/' '_').xml"
+        awk -f "$awk_file" "$TMPDIR/$fixture" > "$out_xml"
+        if python3 - "$out_xml" "$fixture" <<'PY'
 import sys, xml.etree.ElementTree as ET, pathlib
 raw = pathlib.Path(sys.argv[1]).read_text()
+fixture = sys.argv[2]
 assert "strongbox" not in raw.lower(), "strongbox survived stripping"
 assert "android.hardware.keymaster" not in raw, "HIDL keymaster survived stripping"
 root = ET.fromstring(raw)
@@ -219,15 +288,117 @@ for hal in root.findall("hal"):
         iname = iface.find("name")
         if iname is not None and iname.text:
             ifaces.add(iname.text.strip())
-for req_name in ("android.hardware.security.keymint", "vendor.samsung.hardware.keymint", "android.hardware.weaver"):
-    assert req_name in names, f"missing HAL {req_name}"
-for req_iface in ("IKeyMintDevice", "IRemotelyProvisionedComponent", "ISehKeyMintExtension", "ISehKeyMintFactory", "IWeaver"):
-    assert req_iface in ifaces, f"missing interface {req_iface}"
+req_names = ["android.hardware.security.keymint", "vendor.samsung.hardware.keymint", "android.hardware.weaver"]
+req_ifaces = ["IKeyMintDevice", "IRemotelyProvisionedComponent", "ISehKeyMintExtension", "ISehKeyMintFactory", "IWeaver"]
+if fixture == "manifest_evox.xml":
+    req_names.append("android.hardware.gatekeeper")
+    req_ifaces.append("IGatekeeper")
+for req_name in req_names:
+    assert req_name in names, f"missing HAL {req_name} in {fixture}"
+for req_iface in req_ifaces:
+    assert req_iface in ifaces, f"missing interface {req_iface} in {fixture}"
+PY
+        then
+            pass "VINTF StrongBox strip ($label / $fixture)"
+        else
+            fail "VINTF StrongBox strip ($label / $fixture)"
+        fi
+    done
+done
+
+echo "=== Group 2b: hal_run.sh Dual One UI 9 + EvoX AOSP Unit Test ==="
+# Mock One UI 9 layout
+MOCK_OUI="$TMPDIR/mock_oneui"
+mkdir -p \
+    "$MOCK_OUI/vendor/bin/hw" \
+    "$MOCK_OUI/vendor/lib64/hw" \
+    "$MOCK_OUI/decrypt/system/lib64/bootstrap" \
+    "$MOCK_OUI/decrypt_se/bin" \
+    "$MOCK_OUI/decrypt_se/lib64" \
+    "$MOCK_OUI/vndk33/lib64" \
+    "$MOCK_OUI/km_shims" \
+    "$MOCK_OUI/system/lib64"
+touch \
+    "$MOCK_OUI/vendor/bin/hw/android.hardware.security.keymint-service" \
+    "$MOCK_OUI/vendor/lib64/android.hardware.security.keymint-V1-ndk.so" \
+    "$MOCK_OUI/decrypt_se/bin/hwservicemanager" \
+    "$MOCK_OUI/system/lib64/libicu_stub.so"
+
+# Mock Evolution X AOSP layout (no -service, no keymint-V1-ndk.so, no vndk33, hwservicemanager in /decrypt/system/bin)
+MOCK_EVOX="$TMPDIR/mock_evox"
+mkdir -p \
+    "$MOCK_EVOX/vendor/bin/hw" \
+    "$MOCK_EVOX/vendor/lib64/hw" \
+    "$MOCK_EVOX/decrypt/system/bin" \
+    "$MOCK_EVOX/decrypt/system/lib64/bootstrap" \
+    "$MOCK_EVOX/decrypt_se/lib64" \
+    "$MOCK_EVOX/km_shims" \
+    "$MOCK_EVOX/system/lib64"
+touch \
+    "$MOCK_EVOX/vendor/bin/hw/android.hardware.security.keymint-service-qti" \
+    "$MOCK_EVOX/decrypt/system/bin/hwservicemanager" \
+    "$MOCK_EVOX/system/lib64/libicu_stub.so"
+
+for hal_script in "$PROJ/scripts/hal_run.sh" "$PROJ/variants/unofficial/scripts/hal_run.sh"; do
+    label="${hal_script#$PROJ/}"
+    if HAL_DRY_RUN=1 \
+       HAL_SYS="$MOCK_OUI/decrypt" HAL_SE="$MOCK_OUI/decrypt_se" \
+       HAL_VNDK="$MOCK_OUI/vndk33" HAL_SHIMS="$MOCK_OUI/km_shims" \
+       HAL_VENDOR="$MOCK_OUI/vendor" HAL_SYS_ROOT="$MOCK_OUI/system" \
+       sh "$hal_script" "$MOCK_OUI/vendor/bin/hw/android.hardware.security.keymint-service" > "$TMPDIR/hal_oui_km.out" \
+    && HAL_DRY_RUN=1 \
+       HAL_SYS="$MOCK_OUI/decrypt" HAL_SE="$MOCK_OUI/decrypt_se" \
+       HAL_VNDK="$MOCK_OUI/vndk33" HAL_SHIMS="$MOCK_OUI/km_shims" \
+       HAL_VENDOR="$MOCK_OUI/vendor" HAL_SYS_ROOT="$MOCK_OUI/system" \
+       sh "$hal_script" "$MOCK_OUI/decrypt_se/bin/hwservicemanager" > "$TMPDIR/hal_oui_hwsm.out" \
+    && HAL_DRY_RUN=1 \
+       HAL_SYS="$MOCK_EVOX/decrypt" HAL_SE="$MOCK_EVOX/decrypt_se" \
+       HAL_VNDK="$MOCK_EVOX/vndk33" HAL_SHIMS="$MOCK_EVOX/km_shims" \
+       HAL_VENDOR="$MOCK_EVOX/vendor" HAL_SYS_ROOT="$MOCK_EVOX/system" \
+       sh "$hal_script" "$MOCK_EVOX/vendor/bin/hw/android.hardware.security.keymint-service" > "$TMPDIR/hal_evox_km.out" \
+    && HAL_DRY_RUN=1 \
+       HAL_SYS="$MOCK_EVOX/decrypt" HAL_SE="$MOCK_EVOX/decrypt_se" \
+       HAL_VNDK="$MOCK_EVOX/vndk33" HAL_SHIMS="$MOCK_EVOX/km_shims" \
+       HAL_VENDOR="$MOCK_EVOX/vendor" HAL_SYS_ROOT="$MOCK_EVOX/system" \
+       sh "$hal_script" "$MOCK_EVOX/decrypt_se/bin/hwservicemanager" > "$TMPDIR/hal_evox_hwsm.out" \
+    && python3 - "$MOCK_OUI" "$MOCK_EVOX" \
+       "$TMPDIR/hal_oui_km.out" "$TMPDIR/hal_oui_hwsm.out" \
+       "$TMPDIR/hal_evox_km.out" "$TMPDIR/hal_evox_hwsm.out" <<'PY'
+import sys, pathlib
+
+def parse(p):
+    d = {}
+    for line in pathlib.Path(p).read_text().splitlines():
+        k, v = line.split("=", 1)
+        d[k] = v
+    return d
+
+oui, evox = sys.argv[1], sys.argv[2]
+oui_km = parse(sys.argv[3])
+oui_hw = parse(sys.argv[4])
+evox_km = parse(sys.argv[5])
+evox_hw = parse(sys.argv[6])
+
+assert oui_km["TARGET"] == f"{oui}/vendor/bin/hw/android.hardware.security.keymint-service", oui_km
+assert f"{oui}/system/lib64/libicu_stub.so" in oui_km["LD_PRELOAD"].split(":"), oui_km
+assert f"{oui}/vendor/lib64/android.hardware.security.keymint-V1-ndk.so" in oui_km["LD_PRELOAD"].split(":"), oui_km
+oui_lp = oui_km["LD_LIBRARY_PATH"].split(":")
+for req in (f"{oui}/km_shims", f"{oui}/decrypt_se/lib64", f"{oui}/vndk33/lib64"):
+    assert req in oui_lp, f"missing {req} in {oui_lp}"
+assert oui_hw["TARGET"] == f"{oui}/decrypt_se/bin/hwservicemanager", oui_hw
+
+assert evox_km["TARGET"] == f"{evox}/vendor/bin/hw/android.hardware.security.keymint-service-qti", evox_km
+assert evox_km["LD_PRELOAD"] == f"{evox}/system/lib64/libicu_stub.so", evox_km
+assert "keymint-V1-ndk.so" not in evox_km["LD_PRELOAD"], evox_km
+evox_lp = evox_km["LD_LIBRARY_PATH"].split(":")
+assert f"{evox}/decrypt_se/lib64" in evox_lp, evox_lp
+assert f"{evox}/vndk33/lib64" not in evox_lp, evox_lp
+assert evox_hw["TARGET"] == f"{evox}/decrypt/system/bin/hwservicemanager", evox_hw
 PY
     then
-        pass "VINTF StrongBox strip ($label)"
+        pass "hal_run.sh One UI 9 + EvoX AOSP mock resolution ($label)"
     else
-        fail "VINTF StrongBox strip ($label)"
+        fail "hal_run.sh One UI 9 + EvoX AOSP mock resolution ($label)"
     fi
 done
 
@@ -370,6 +541,18 @@ assert 'qcom_decrypt.rc' not in qcom_rc, "init.recovery.qcom.rc references qcom_
 assert 'uid=0,gid=1000,fmask=337,dmask=227' in qcom_rc, "apnhlos mount perms missing"
 assert 'init.recovery.qcom_decrypt.rc' not in entries, "stock qcom_decrypt.rc should not be present"
 
+# recovery.fstab multi-fs checks (One UI erofs + EvoX/AOSP ext4/f2fs)
+fstab_mode, fstab_bytes = entries['system/etc/recovery.fstab']
+assert fstab_mode == 0o644, f"system/etc/recovery.fstab mode {oct(fstab_mode)} != 0o644"
+fstab = fstab_bytes.decode('utf-8', 'replace')
+for part in ('system', 'vendor', 'system_ext', 'vendor_dlkm', 'product', 'odm', 'system_dlkm'):
+    for fs in ('erofs', 'f2fs', 'ext4'):
+        assert re.search(rf'^{part}\s+/{part}\s+{fs}\s+ro\s+wait,logical,first_stage_mount$', fstab, re.M), (
+            f"recovery.fstab missing {part} ({fs})"
+        )
+assert 'metadata_encryption=aes-256-xts:wrappedkey_v0' in fstab, "recovery.fstab missing metadata_encryption"
+assert re.search(r'^/dev/block/by-name/metadata\s+/metadata\s+ext4\s+', fstab, re.M), "recovery.fstab missing /metadata"
+
 # 7 injected scripts
 for s in ('hal_run.sh', 'decrypt.sh', 'run_de_keyinstall.sh', 'password', theme_bin, teardown_bin, ota_bin):
     rel = f'system/bin/{s}'
@@ -388,7 +571,7 @@ for rel in xml_list:
     mode, content = entries[rel]
     assert mode == 0o644, f"{rel} mode {oct(mode)} != 0o644"
     ET.fromstring(content)
-print(f"    ramdisk OK: {len(entries)} entries, prop=dm3q/SM-S918B, 4 ELF aarch64, 2 rc, 7 scripts, 15 XMLs")
+print(f"    ramdisk OK: {len(entries)} entries, prop=dm3q/SM-S918B, 4 ELF aarch64, 2 rc, multi-fs fstab, 7 scripts, 15 XMLs")
 PY
     then
         pass "$variant ramdisk.cpio contents & modes"

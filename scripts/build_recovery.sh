@@ -142,6 +142,7 @@ for f in \
     "$PROJ/scripts/carbon_teardown_ui" \
     "$PROJ/scripts/init.recovery.carbon_decrypt.rc" \
     "$PROJ/scripts/init.recovery.qcom.rc" \
+    "$PROJ/scripts/recovery.fstab.sm8550" \
     "$PROJ/twres/ui_carbon.xml" \
     "$PROJ/twres/ui_stock.xml" \
     "$PROJ/twres/splash_carbon.xml" \
@@ -215,6 +216,7 @@ echo "=== 2. Build magiskboot cpio command list ==="
 CMDS=(
     "add 0750 init.recovery.qcom.rc $PROJ/scripts/init.recovery.qcom.rc"
     "add 0750 init.recovery.carbon_decrypt.rc $PROJ/scripts/init.recovery.carbon_decrypt.rc"
+    "add 0644 system/etc/recovery.fstab $PROJ/scripts/recovery.fstab.sm8550"
     "add 0755 system/bin/hal_run.sh $PROJ/scripts/hal_run.sh"
     "add 0755 system/bin/decrypt.sh $PROJ/scripts/decrypt.sh"
     "add 0755 system/bin/run_de_keyinstall.sh $PROJ/scripts/run_de_keyinstall.sh"
@@ -286,6 +288,7 @@ cd "$VDIR"
 VERIFY_LIST=(
     init.recovery.qcom.rc
     init.recovery.carbon_decrypt.rc
+    system/etc/recovery.fstab
     system/bin/carbon_theme
     system/bin/carbon_teardown_ui
     system/bin/password

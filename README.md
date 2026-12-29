@@ -1,9 +1,9 @@
 # Carbon TWRP & TWRP Unofficial with Decrypt (`dm1q` / `dm3q`)
 
-Dual-variant **TWRP custom recovery** with **Android 17 / One UI 9** metadata + FBE decryption for the **Samsung Galaxy S23 series** (Snapdragon 8 Gen 2 / `kalama`, single-slot / A-only partition layout):
+Dual-variant **TWRP custom recovery** with **One UI 9 (Android 17) & AOSP (Evolution X / LineageOS)** metadata + FBE decryption for the **Samsung Galaxy S23 series** (Snapdragon 8 Gen 2 / `kalama`, single-slot / A-only partition layout):
 
 - **`dm1q` (`SM-S911B`, Galaxy S23 Base)** — live-verified on One UI 9 (`S911BXXSAGZL3`).
-- **`dm3q` (`SM-S918B`, Galaxy S23 Ultra)** — ported via `magiskboot` repack of stock `dm3q` TWRP; build-verified (on-device test on physical `SM-S918B` pending).
+- **`dm3q` (`SM-S918B`, Galaxy S23 Ultra)** — ported via `magiskboot` repack of stock `dm3q` TWRP with dual One UI 9 + Evolution X / LineageOS AOSP support (`-service-qti`, merged `manifest.xml` StrongBox strip, conditional VNDK 33/`LD_PRELOAD`, multi-fs `recovery.fstab`); flashing `recovery` preserves KernelSU root in `boot`/`init_boot`; build-verified (on-device test on physical `SM-S918B` pending).
 - **`b0s` (`SM-S908B`, Galaxy S22 Ultra Exynos)** is **NOT supported** (different Exynos 2200 / `s5e9925` TEEGRIS platform — see [DM1Q vs DM3Q vs B0S](docs/DM1Q_VS_DM3Q_VS_B0S.md)).
 
 > Repacks a stock TWRP `recovery.img` using `magiskboot` — no full AOSP/TWRP source tree required.
@@ -46,7 +46,8 @@ Both variants share the exact same **native decryption stack** (`de_keyinstall`,
 # Run automated offline verification suite
 ./scripts/test_dm3q_port.sh
 
-# On-device read-only preflight / /metadata backup / post-decrypt verification (SM-S918B in TWRP)
+# On-device read-only Android root probe (KernelSU / Evolution X / AOSP) & TWRP preflight/backup
+./scripts/dm3q_live_check.sh android-probe --print   # standalone Termux script
 ./scripts/dm3q_live_check.sh preflight
 ./scripts/dm3q_live_check.sh backup-metadata
 
@@ -83,11 +84,12 @@ Run `./build.sh --help` to see all options.
 │   ├── build_recovery.sh        # Packs TWRP Carbon (+ optional Odin AP .tar/.tar.md5)
 │   ├── build_unofficial_recovery.sh # Packs TWRP Unofficial with Decrypt (+ optional Odin AP .tar/.tar.md5)
 │   ├── test_dm3q_port.sh        # Automated offline verification & regression test suite
-│   ├── dm3q_live_check.sh       # Non-destructive ADB preflight / metadata backup / verify helper
+│   ├── dm3q_live_check.sh       # Non-destructive ADB preflight / metadata backup / verify / android-probe helper
+│   ├── recovery.fstab.sm8550    # Multi-fs logical fstab (erofs + f2fs + ext4 for One UI & EvoX/AOSP)
 │   ├── gen_carbon_images.py     # Generates Carbon Full-OLED PNGs
 │   ├── gen_unofficial_images.py # Generates Unofficial Full-OLED PNGs
-│   ├── decrypt.sh               # 3-layer decrypt & vendor_teardown orchestrator
-│   ├── hal_run.sh               # Bootstrap linker64 + LD_PRELOAD/VNDK shim wrapper
+│   ├── decrypt.sh               # 3-layer decrypt & vendor_teardown orchestrator (One UI + AOSP)
+│   ├── hal_run.sh               # Bootstrap linker64 + KeyMint/hwsm auto-resolve + conditional VNDK/preload
 │   ├── password                 # On-demand CE unlock helper (PIN/Password/Pattern)
 │   ├── run_de_keyinstall.sh     # Runs de_keyinstall via bootstrap linker64
 │   ├── carbon_ota_prep          # Carbon OTA pre-flash orchestrator

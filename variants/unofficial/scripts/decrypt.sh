@@ -1,6 +1,7 @@
 #!/system/bin/sh
 # TWRP Unofficial (sm8550: dm1q/dm3q) - Production /data decrypt orchestrator for Galaxy S23 series (A-only).
-# Live-verified on dm1q (SM-S911B / One UI 9 / Android 17, S911BXXSAGZL3); ported to dm3q (SM-S918B, on-device test pending):
+# Supports One UI 9 (Android 17, S911BXXSAGZL3) and AOSP ROMs (Evolution X / LineageOS sm8550-common);
+# live-verified on dm1q (One UI 9), ported to dm3q (SM-S918B, on-device test pending):
 #   - Layer 1: Metadata decrypt (/data mounted via dm-default-key)
 #   - Layer 2: FBE DE unlock (systemwide + user-0 DE via de_keyinstall, keyring-only)
 #   - Layer 3: FBE CE unlock via hermesd (HIDL android.hardware.weaver@1.0) + weaver_hidl_read
@@ -116,9 +117,21 @@ VNDK_DIR=/tmp/vndk33
 SHIMS=/tmp/km_shims
 LK="$SYS/system/bin/bootstrap/linker64"
 LIBS="$SYS/system/lib64/bootstrap:$SYS/system/lib64:$SE/lib64:/vendor/lib64:/vendor/lib64/hw"
+mount_ro_part() {
+    dev="$1"
+    mp="$2"
+    /system/bin/toybox mount -o ro "$dev" "$mp" 2>/dev/null && return 0
+    /system/bin/toybox mount -t erofs -o ro "$dev" "$mp" 2>/dev/null && return 0
+    /system/bin/toybox mount -t ext4 -o ro "$dev" "$mp" 2>/dev/null && return 0
+    return 1
+}
 lrun() {
     (
-        export LD_PRELOAD=/system/lib64/libicu_stub.so
+        if [ -e /system/lib64/libicu_stub.so ]; then
+            export LD_PRELOAD=/system/lib64/libicu_stub.so
+        else
+            unset LD_PRELOAD
+        fi
         export LD_LIBRARY_PATH="$LIBS"
         export ANDROID_DATA=/data
         export ANDROID_ROOT=/system
@@ -144,38 +157,48 @@ if [ ! -e /vendor/bin/qseecomd ]; then
     /system/bin/toybox umount /vendor/firmware_mnt 2>/dev/null || true
     v=0
     while [ "$v" -lt 10 ] && [ ! -e /vendor/bin/qseecomd ]; do
-        [ -e /dev/block/mapper/vendor ] && /system/bin/toybox mount -o ro /dev/block/mapper/vendor /vendor 2>/dev/null && break
+        [ -e /dev/block/mapper/vendor ] && mount_ro_part /dev/block/mapper/vendor /vendor && break
         v=$((v + 1)); sleep 0.5
     done
 fi
 if [ ! -e "$LK" ]; then
     mkdir -p "$SYS" 2>/dev/null
-    [ -e /dev/block/mapper/system ] && /system/bin/toybox mount -o ro /dev/block/mapper/system "$SYS" 2>/dev/null
+    [ -e /dev/block/mapper/system ] && mount_ro_part /dev/block/mapper/system "$SYS" || true
 fi
 if [ -e /dev/block/mapper/odm ] && ! grep -qE " /odm " /proc/mounts 2>/dev/null; then
-    /system/bin/toybox mount -o ro /dev/block/mapper/odm /odm 2>/dev/null && echo "/odm mounted (breaks /odm/etc symlink loop)"
+    mount_ro_part /dev/block/mapper/odm /odm && echo "/odm mounted (breaks /odm/etc symlink loop)"
 fi
 if [ -e /dev/block/mapper/system_ext ] && ! grep -qE " $SE " /proc/mounts 2>/dev/null; then
     mkdir -p "$SE" 2>/dev/null
-    /system/bin/toybox mount -o ro /dev/block/mapper/system_ext "$SE" 2>/dev/null && echo "$SE mounted"
+    mount_ro_part /dev/block/mapper/system_ext "$SE" && echo "$SE mounted"
 fi
 
-# 1b. Extract & loop-mount com.android.vndk.v33.apex and populate verified /tmp/km_shims
+# 1b. Extract & loop-mount com.android.vndk.v33.apex (if present) and populate verified /tmp/km_shims
 #     CRITICAL: init runs decrypt.sh with umask 0077, so explicitly chmod 0755 so user=system
 #     (decrypt-keymint) can traverse /tmp/km_shims, /tmp/vndk33, /decrypt_se, and /decrypt!
 mkdir -p "$VNDK_DIR" "$SHIMS" 2>/dev/null
 chmod 0755 "$VNDK_DIR" "$SHIMS" "$SYS" "$SE" 2>/dev/null || true
-if [ ! -e "$VNDK_DIR/lib64/libbase.so" ] && [ -e "$SE/apex/com.android.vndk.v33.apex" ]; then
-    if [ ! -s /tmp/vndk33.img ]; then
-        unzip -p "$SE/apex/com.android.vndk.v33.apex" apex_payload.img > /tmp/vndk33.img 2>/dev/null
+VNDK_APEX=""
+if [ -e "$SE/apex/com.android.vndk.v33.apex" ]; then
+    VNDK_APEX="$SE/apex/com.android.vndk.v33.apex"
+elif [ -e "$SYS/system/apex/com.android.vndk.v33.apex" ]; then
+    VNDK_APEX="$SYS/system/apex/com.android.vndk.v33.apex"
+fi
+if [ -n "$VNDK_APEX" ]; then
+    if [ ! -e "$VNDK_DIR/lib64/libbase.so" ]; then
+        if [ ! -s /tmp/vndk33.img ]; then
+            unzip -p "$VNDK_APEX" apex_payload.img > /tmp/vndk33.img 2>/dev/null
+        fi
+        mount -o loop,ro /tmp/vndk33.img "$VNDK_DIR" 2>/dev/null \
+            && echo "vndk33 apex mounted ($VNDK_APEX)" \
+            || echo "WARN: failed to loop-mount vndk33.img"
     fi
-    mount -o loop,ro /tmp/vndk33.img "$VNDK_DIR" 2>/dev/null \
-        && echo "vndk33 apex mounted" \
-        || echo "WARN: failed to loop-mount vndk33.img"
+else
+    echo "vndk33 apex absent (AOSP 15+ / patched vendor libs mode)"
 fi
 rm -f "$SHIMS/"*
-ln -sf "$VNDK_DIR/lib64/libbase.so" "$SHIMS/libbase.so"
-ln -sf "$VNDK_DIR/lib64/libcrypto.so" "$SHIMS/libcrypto.so"
+[ -e "$VNDK_DIR/lib64/libbase.so" ]   && ln -sf "$VNDK_DIR/lib64/libbase.so"   "$SHIMS/libbase.so"
+[ -e "$VNDK_DIR/lib64/libcrypto.so" ] && ln -sf "$VNDK_DIR/lib64/libcrypto.so" "$SHIMS/libcrypto.so"
 for l in libcppbor_external.so libcppcose_rkp.so libkeymaster_messages.so \
          libkeymaster_portable.so libpuresoftkeymasterdevice.so \
          libsoft_attestation_cert.so libkeymaster4support.so libkeymaster4_1support.so; do
@@ -200,33 +223,49 @@ while ! has_skeymast && [ "$n" -lt 40 ]; do
 done
 echo "linker=$([ -e "$LK" ] && echo ok || echo MISS) vendor=$([ -e /vendor/bin/qseecomd ] && echo ok || echo MISS) trustlet=$(has_skeymast && echo ok || echo MISS)"
 
-# 2. sm8550 (dm1q/dm3q) VINTF overlay: promote manifest_kalama.xml -> manifest.xml and strip HIDL StrongBox.
-if [ -e /vendor/etc/vintf/manifest_kalama.xml ] && [ ! -e /tmp/vintf_src/manifest.xml ]; then
+# 2. sm8550 (dm1q/dm3q) VINTF overlay: handle One UI manifest_kalama.xml AND AOSP manifest.xml + fragments; strip StrongBox HAL.
+strip_strongbox_xml() {
+    awk '
+        /<hal[ >]/ { buf=""; inhal=1 }
+        inhal {
+            buf = buf $0 "\n"
+            if ($0 ~ /<\/hal>/) {
+                inhal=0
+                if (buf ~ /android\.hardware\.(keymaster|security\.keymint)/ && buf ~ /strongbox/ && buf !~ />default</ && buf !~ /\/default</) {
+                    next
+                }
+                printf "%s", buf
+            }
+            next
+        }
+        { print }
+    ' "$1" > "$2"
+}
+if ! grep -qE " /vendor/etc/vintf " /proc/mounts 2>/dev/null \
+   && { [ -e /vendor/etc/vintf/manifest_kalama.xml ] || [ -e /vendor/etc/vintf/manifest.xml ]; }; then
     rm -rf /tmp/vintf_src
     mkdir -p /tmp/vintf_src
     chmod 0755 /tmp/vintf_src 2>/dev/null || true
     cp -a /vendor/etc/vintf/. /tmp/vintf_src/ 2>/dev/null
+    vintf_mode=""
     if [ -e /tmp/vintf_src/manifest_kalama.xml ]; then
-        awk '
-            /<hal[ >]/ { buf=""; inhal=1 }
-            inhal {
-                buf = buf $0 "\n"
-                if ($0 ~ /<\/hal>/) {
-                    inhal=0
-                    if (buf ~ /android\.hardware\.keymaster/ && buf ~ /strongbox/) {
-                        next
-                    }
-                    printf "%s", buf
-                }
-                next
-            }
-            { print }
-        ' /tmp/vintf_src/manifest_kalama.xml > /tmp/vintf_src/manifest.xml
+        strip_strongbox_xml /tmp/vintf_src/manifest_kalama.xml /tmp/vintf_src/manifest.xml
         rm -f /tmp/vintf_src/manifest_kalama.xml
-    else
-        printf '%s\n' '<manifest version="5.0" type="device" />' > /tmp/vintf_src/manifest.xml
+        vintf_mode="manifest_kalama -> manifest.xml"
+    elif [ -e /tmp/vintf_src/manifest.xml ]; then
+        strip_strongbox_xml /tmp/vintf_src/manifest.xml /tmp/vintf_src/manifest.xml.stripped
+        mv /tmp/vintf_src/manifest.xml.stripped /tmp/vintf_src/manifest.xml
+        vintf_mode="manifest.xml in-place (AOSP)"
     fi
-    mount --bind /tmp/vintf_src /vendor/etc/vintf && echo "vintf overlay bound (manifest_kalama -> manifest.xml, strongbox stripped)"
+    if [ -d /tmp/vintf_src/manifest ]; then
+        for frag in /tmp/vintf_src/manifest/*.xml; do
+            [ -f "$frag" ] || continue
+            if grep -qi "strongbox" "$frag" 2>/dev/null; then
+                strip_strongbox_xml "$frag" "${frag}.stripped" && mv "${frag}.stripped" "$frag"
+            fi
+        done
+    fi
+    mount --bind /tmp/vintf_src /vendor/etc/vintf && echo "vintf overlay bound ($vintf_mode, strongbox stripped)"
 fi
 
 # 3. keystore2 prereqs + mount efs/persist RO for fast KeyMint TA load
@@ -250,10 +289,13 @@ RP=/system/bin/resetprop
 SYS_BP=/decrypt/system/build.prop
 VEN_BP=/vendor/build.prop
 REL=$(prop_from "$SYS_BP" ro.build.version.release)
+SDK=$(prop_from "$SYS_BP" ro.build.version.sdk)
 FP=$(prop_from "$SYS_BP" ro.system.build.fingerprint)
 [ -n "$FP" ] || FP=$(prop_from "$SYS_BP" ro.build.fingerprint)
 BTYPE=$(prop_from "$SYS_BP" ro.system.build.type)
+[ -n "$BTYPE" ] || BTYPE=$(prop_from "$SYS_BP" ro.build.type)
 BTAGS=$(prop_from "$SYS_BP" ro.system.build.tags)
+[ -n "$BTAGS" ] || BTAGS=$(prop_from "$SYS_BP" ro.build.tags)
 SPATCH=$(prop_from "$SYS_BP" ro.build.version.security_patch)
 VPATCH=$(prop_from "$VEN_BP" ro.vendor.build.security_patch)
 [ -n "$REL" ]    && "$RP" ro.build.version.release "$REL" 2>/dev/null
@@ -264,7 +306,7 @@ VPATCH=$(prop_from "$VEN_BP" ro.vendor.build.security_patch)
 [ -n "$VPATCH" ] && "$RP" ro.vendor.build.security_patch "$VPATCH" 2>/dev/null
 "$RP" ro.crypto.dm_default_key.options_format.version 2 2>/dev/null || setprop ro.crypto.dm_default_key.options_format.version 2
 "$RP" ro.crypto.set_dun true 2>/dev/null || setprop ro.crypto.set_dun true
-echo "props: rel=$(getprop ro.build.version.release) dm_fmt=$(getprop ro.crypto.dm_default_key.options_format.version) fp=$(getprop ro.build.fingerprint)"
+echo "props: rel=$(getprop ro.build.version.release) sdk=${SDK:-?} vpatch=$(getprop ro.vendor.build.security_patch) dm_fmt=$(getprop ro.crypto.dm_default_key.options_format.version) fp=$(getprop ro.build.fingerprint)"
 
 # 4. Hand /dev/binder and /dev/hwbinder to Android 17 / One UI 9 servicemanager + hwservicemanager
 setprop ctl.stop keystore2 2>/dev/null || true
@@ -311,7 +353,19 @@ setprop ctl.stop decrypt-hermes 2>/dev/null || true
 
 # KeyMint startup with VINTF-ready backoff
 sleep 1.5
-KM_DONE="Adding SKeymint.*services is done"
+KM_BIN_FOUND="MISS"
+for kb in \
+    /vendor/bin/hw/android.hardware.security.keymint-service \
+    /vendor/bin/hw/android.hardware.security.keymint-service-qti \
+    /vendor/bin/hw/android.hardware.security.keymint-service.samsung \
+    /vendor/bin/hw/android.hardware.security.keymint-service.qti; do
+    if [ -e "$kb" ]; then
+        KM_BIN_FOUND="$kb"
+        break
+    fi
+done
+echo "keymint binary: $KM_BIN_FOUND"
+KM_DONE="Adding SKeymint.*services is done|SKeymint initialization is completed|IKeyMintDevice/default.*registered|KeyMint.*registered"
 km_base=$(logcat -d -b all 2>/dev/null | grep -cE "$KM_DONE")
 km_ok=0
 for attempt in 1 2 3 4 5 6 7 8; do
@@ -322,6 +376,13 @@ for attempt in 1 2 3 4 5 6 7 8; do
         [ "$(getprop init.svc.decrypt-keymint)" = "stopped" ] && break
         j=$((j + 1)); sleep 0.05
     done
+    if [ "$km_ok" = 0 ] && [ "$(getprop init.svc.decrypt-keymint)" = "running" ] && [ -x "$SYS/system/bin/service" ]; then
+        svc_out=$(lrun "$SYS/system/bin/service" check android.hardware.security.keymint.IKeyMintDevice/default 2>/dev/null)
+        case "$svc_out" in
+            *"not found"*) ;;
+            *found*) km_ok=1; echo "keymint verified via binder service check on attempt $attempt" ;;
+        esac
+    fi
     [ "$km_ok" = 1 ] && { echo "keymint registered on attempt $attempt"; break; }
     km_ms=$((attempt * 400))
     setprop ctl.stop decrypt-keymint 2>/dev/null
@@ -345,12 +406,32 @@ start_svc decrypt-vold
 wait_run decrypt-vold
 sleep 1
 
-# 6. Metadata decrypt via Android 17 / One UI 9 vdc (WITH MANDATORY PRISTINE SNAPSHOT & RESTORE)
+# 6. Metadata decrypt via Android 17 / One UI 9 / AOSP vdc (WITH MANDATORY PRISTINE SNAPSHOT & RESTORE)
 USERDATA=$(ls /dev/block/by-name/userdata /dev/block/bootdevice/by-name/userdata \
               /dev/block/platform/soc/1d84000.ufshc/by-name/userdata 2>/dev/null | head -1)
 KDIR=/metadata/vold/metadata_encryption/key
 BDIR=/metadata/sec_backup/metadata_encryption/key
 PSNAP=/metadata/_pristine_metakey
+
+vdc_mount_data() {
+    mode="${1:-}"
+    out=$(lrun "$SYS/system/bin/vdc" cryptfs mountFstab "$USERDATA" /data false "" 2>&1)
+    rc=$?
+    [ "$mode" != "quiet" ] && [ -n "$out" ] && printf '%s\n' "$out"
+    if ! grep -qE " /data " /proc/mounts 2>/dev/null \
+       && printf '%s\n' "$out" | grep -qiE "usage|wrong number|unknown command|invalid arg"; then
+        out2=$(lrun "$SYS/system/bin/vdc" cryptfs mountFstab "$USERDATA" /data false 2>&1)
+        rc=$?
+        [ "$mode" != "quiet" ] && [ -n "$out2" ] && printf '%s\n' "$out2"
+        if ! grep -qE " /data " /proc/mounts 2>/dev/null \
+           && printf '%s\n' "$out2" | grep -qiE "usage|wrong number|unknown command|invalid arg"; then
+            out3=$(lrun "$SYS/system/bin/vdc" cryptfs mountFstab "$USERDATA" /data 2>&1)
+            rc=$?
+            [ "$mode" != "quiet" ] && [ -n "$out3" ] && printf '%s\n' "$out3"
+        fi
+    fi
+    return "$rc"
+}
 
 if [ ! -e "$PSNAP/.captured" ] && ! grep -qE " /data " /proc/mounts 2>/dev/null; then
     rm -rf "$PSNAP" 2>/dev/null; mkdir -p "$PSNAP"
@@ -370,7 +451,7 @@ if [ -e "$KDIR/rot" ] && ! grep -qE " /data " /proc/mounts 2>/dev/null; then
     fi
     if [ -z "$cur" ]; then
         echo "[ROT sync: probing current ROT]"
-        lrun "$SYS/system/bin/vdc" cryptfs mountFstab "$USERDATA" /data false "" >/dev/null 2>&1
+        vdc_mount_data quiet >/dev/null 2>&1
         if ! grep -qE " /data " /proc/mounts 2>/dev/null; then
             cur=$(logcat -d -b all 2>/dev/null | grep "getRotStr rot value" | tail -1 | sed 's/.*value : *//' | tr -dc '0-9a-fA-F')
             [ "${#cur}" = "32" ] && printf '%s' "$cur" > "$ROTCACHE"
@@ -389,7 +470,7 @@ fi
 mt=0
 while [ "$mt" -lt 5 ]; do
     grep -qE " /data " /proc/mounts 2>/dev/null && break
-    lrun "$SYS/system/bin/vdc" cryptfs mountFstab "$USERDATA" /data false "" 2>&1
+    vdc_mount_data 2>&1
     m=0; while [ "$m" -lt 30 ]; do grep -qE " /data " /proc/mounts 2>/dev/null && break; m=$((m + 1)); sleep 0.1; done
     grep -qE " /data " /proc/mounts 2>/dev/null && break
     mt=$((mt + 1)); [ "$mt" -lt 5 ] && sleep 3
@@ -430,14 +511,29 @@ if grep -qE " /data " /proc/mounts 2>/dev/null \
             && echo "ks2-db-protected: bind-mount active"
     fi
 
-    # Start hermesd ONLY if gatekeeper markers resolve post-DE (prevents Weaver wipe)
+    # Start hermesd ONLY if binary exists AND gatekeeper markers resolve post-DE (prevents Weaver wipe)
     km_hermes_up=0
-    if [ -e /data/vendor/gatekeeper/.weaver_support ] || [ -e /data/vendor/gatekeeper/.coldboot ]; then
+    if [ -e /vendor/bin/hermesd ] && { [ -e /data/vendor/gatekeeper/.weaver_support ] || [ -e /data/vendor/gatekeeper/.coldboot ]; }; then
         start_svc decrypt-hermes
         km_hermes_up=1
         echo "hermes/Weaver started (marker present -> eSE safe)"
     else
-        echo "hermes/Weaver SKIPPED (gatekeeper markers absent -> avoiding eSE wipe)"
+        if [ ! -e /vendor/bin/hermesd ]; then
+            echo "hermes/Weaver SKIPPED (hermesd binary missing)"
+        else
+            echo "hermes/Weaver SKIPPED (gatekeeper markers absent -> avoiding eSE wipe)"
+        fi
+        if [ -d /data/system_de/0/spblob ]; then
+            wc_weaver=0
+            wc_pwd=0
+            for sf in /data/system_de/0/spblob/*.weaver; do
+                [ -f "$sf" ] && wc_weaver=$((wc_weaver + 1))
+            done
+            for sf in /data/system_de/0/spblob/*.pwd; do
+                [ -f "$sf" ] && wc_pwd=$((wc_pwd + 1))
+            done
+            echo "spblob summary: weaver_files=$wc_weaver pwd_files=$wc_pwd"
+        fi
     fi
 
     if [ "$km_hermes_up" = 1 ]; then
