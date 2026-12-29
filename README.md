@@ -128,6 +128,7 @@ Run `./build.sh --help` to see all options.
 
 ## Documentation
 
+- [Project Handoff & Quick Start (`HANDOFF.md`)](HANDOFF.md)
 - [Galaxy S23 Ultra (`dm3q`) Port Guide (`docs/DM3Q_PORT.md`)](docs/DM3Q_PORT.md)
 - [Platform Comparison: `dm1q` vs `dm3q` vs `b0s` (`docs/DM1Q_VS_DM3Q_VS_B0S.md`)](docs/DM1Q_VS_DM3Q_VS_B0S.md)
 - [How to Build & Implement on Stock TWRP (`docs/HOW_TO_BUILD.md`)](docs/HOW_TO_BUILD.md)
