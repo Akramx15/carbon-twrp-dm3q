@@ -1,0 +1,119 @@
+name: Build & Publish dm3q TWRP Decrypt Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to create or update
+        required: true
+        default: v1.0-dm3q-evox
+        type: string
+      publish_release:
+        description: Publish GitHub pre-release with all 8 deliverables
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download and verify Magisk v30.7 magiskboot
+        run: |
+          mkdir -p tools
+          curl -fSL -o /tmp/magisk.apk "https://github.com/topjohnwu/Magisk/releases/download/v30.7/Magisk-v30.7.apk"
+          unzip -p /tmp/magisk.apk lib/x86_64/libmagiskboot.so > tools/magiskboot
+          chmod +x tools/magiskboot
+          echo "a18ecbd7981179494b7d281453d6c4e25b5c719e7d2ef7f6eba3c6be3043c58e  tools/magiskboot" | sha256sum -c -
+          rm -f /tmp/magisk.apk
+
+      - name: Download and verify stock dm3q TWRP base image
+        run: |
+          mkdir -p prebuilt /tmp/dm3q_base
+          curl -fSL -A "Wget/1.21" -o /tmp/dm3q_base/twrp.tar "https://sourceforge.net/projects/s23-files/files/Utilities/TWRP-by-knoxx/twrp-dm3q-20250421-2216.img.tar/download"
+          echo "d50b05a12936ca690af4a8398c5c5d6f  /tmp/dm3q_base/twrp.tar" | md5sum -c -
+          tar -xf /tmp/dm3q_base/twrp.tar -C /tmp/dm3q_base recovery.img.lz4
+          ./tools/magiskboot decompress /tmp/dm3q_base/recovery.img.lz4 prebuilt/recovery_stock_twrp_dm3q.img
+          echo "8aae7757700fee8b6e5ae49df581ee622db13b8ccb7feec04c133b9e1a16a1c7  prebuilt/recovery_stock_twrp_dm3q.img" | sha256sum -c -
+          rm -rf /tmp/dm3q_base
+
+      - name: Build both dm3q variants and Odin archives
+        run: ./build.sh --device dm3q --variant all --tar
+
+      - name: Run automated offline verification suite
+        run: ./scripts/test_dm3q_port.sh
+
+      - name: Generate release notes and publish pre-release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          {
+            cat <<'NOTES'
+          > **إفصاح / AI-Assisted Port Disclosure:**
+          > تم تطوير هذا البورت الخاص بجهاز **Galaxy S23 Ultra (`dm3q` / `SM-S918B`)** وطبقة توافق **Evolution X / LineageOS AOSP** ومساعد الفحص لـ **KernelSU** واختبارات التحقق والتوثيق **بمساعدة الذكاء الاصطناعي (AI-assisted)** اعتماداً على المشروع الأصلي [`alrigroup/carbon-twrp`](https://github.com/alrigroup/carbon-twrp) وصورة `twrp-dm3q` الأصلية (`5.15.151`).
+          >
+          > This `dm3q` (`SM-S918B`) port, Evolution X / LineageOS AOSP compatibility layer, KernelSU probe helper, offline test suite (`PASS=41 FAIL=0`), and `HANDOFF.md` were **created with AI assistance** on top of upstream `alrigroup/carbon-twrp` and stock `twrp-dm3q`. **Physical `SM-S918B` hardware testing is still pending** — marked as a pre-release. Back up `recovery` and `/metadata` before flashing.
+
+          ## Recommended Downloads (Evolution X AOSP + KernelSU)
+
+          - **Direct flash (KernelSU `su` / existing TWRP):** `recovery_twrp_unofficial_decrypt_dm3q.img`
+          - **Odin (AP slot):** `twrp_unofficial_decrypt_dm3q.tar.md5`
+          - **KernelSU safety:** Flashing ONLY the `recovery` partition (`109,051,904` bytes) does **NOT** touch `boot` or `init_boot`, so KernelSU root is preserved.
+
+          ## Pre-Flash Check (`android-probe`)
+
+          Run this read-only probe from Android with KernelSU root before flashing (never reads key bytes, handles, or PINs):
+
+          ```sh
+          # Via PC ADB:
+          ./scripts/dm3q_live_check.sh android-probe
+
+          # Or print the standalone script for Termux:
+          ./scripts/dm3q_live_check.sh android-probe --print
+          ```
+
+          *(Official `Evolution-X-Devices/device_samsung_sm8550-common` ships `hermesd` + `iweaver_v1_manifest.xml` for Weaver-backed CE unlock. If an unofficial build stripped `hermesd`, Layer 1+2 still decrypt while Layer 3 CE requires Gatekeeper support.)*
+
+          ## Freshly Built SHA-256 Checksums (`out/SHA256SUMS.txt`)
+
+          ```text
+          NOTES
+            cat out/SHA256SUMS.txt
+            cat <<'NOTES2'
+          ```
+
+          Full technical handoff and rebuild instructions: [`HANDOFF.md`](https://github.com/Akramx15/carbon-twrp-dm3q/blob/feat/dm3q-s23-ultra/HANDOFF.md).
+          NOTES2
+          } > /tmp/release_notes.md
+
+          ASSETS=(
+            out/recovery_twrp_unofficial_decrypt_dm3q.img
+            out/twrp_unofficial_decrypt_dm3q.tar.md5
+            out/twrp_unofficial_decrypt_dm3q.tar
+            out/recovery_carbon_dm3q.img
+            out/recovery_carbon_dm3q.tar.md5
+            out/recovery_carbon_dm3q.tar
+            out/SHA256SUMS.txt
+            HANDOFF.md
+          )
+
+          TITLE="${RELEASE_TAG}: Galaxy S23 Ultra (SM-S918B) TWRP Decrypt — EvoX AOSP + One UI 9 (AI-Assisted Port)"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --title "$TITLE" --notes-file /tmp/release_notes.md --prerelease
+            gh release upload "$RELEASE_TAG" --clobber "${ASSETS[@]}"
+          else
+            gh release create "$RELEASE_TAG" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes-file /tmp/release_notes.md \
+              --prerelease \
+              "${ASSETS[@]}"
+          fi
