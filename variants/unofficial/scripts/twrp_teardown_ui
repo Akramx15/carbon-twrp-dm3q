@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# TWRP Unofficial (dm1q) - GUI wrapper for unified vendor+system teardown before flashing.
+# TWRP Unofficial (sm8550: dm1q/dm3q) - GUI wrapper for unified vendor+system teardown before flashing.
 
 rm -f /tmp/.vendor_freed 2>/dev/null
 echo "Releasing /vendor and /decrypt(system)..."

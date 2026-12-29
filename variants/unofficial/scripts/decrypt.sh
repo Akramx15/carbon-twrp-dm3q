@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# TWRP Unofficial (dm1q) - Production /data decrypt orchestrator for Galaxy S23 Base (A-only).
-# Live-verified on SM-S911B / One UI 9 / Android 17 (S911BXXSAGZL3):
+# TWRP Unofficial (sm8550: dm1q/dm3q) - Production /data decrypt orchestrator for Galaxy S23 series (A-only).
+# Live-verified on dm1q (SM-S911B / One UI 9 / Android 17, S911BXXSAGZL3); ported to dm3q (SM-S918B, on-device test pending):
 #   - Layer 1: Metadata decrypt (/data mounted via dm-default-key)
 #   - Layer 2: FBE DE unlock (systemwide + user-0 DE via de_keyinstall, keyring-only)
 #   - Layer 3: FBE CE unlock via hermesd (HIDL android.hardware.weaver@1.0) + weaver_hidl_read
@@ -11,7 +11,9 @@
 
 LOG=/tmp/decrypt.log
 exec >>"$LOG" 2>&1
-echo "===== TWRP Unofficial (dm1q) decrypt start (uptime $(cat /proc/uptime 2>/dev/null)) ====="
+DEV_NAME="$(getprop ro.product.device 2>/dev/null)"
+[ -n "$DEV_NAME" ] || DEV_NAME="sm8550"
+echo "===== TWRP Unofficial ($DEV_NAME) decrypt start (uptime $(cat /proc/uptime 2>/dev/null)) ====="
 
 # ---------------------------------------------------------------------------
 # UNIFIED VENDOR + SYSTEM TEARDOWN MODE (for flashing vendor/system/OTA)
@@ -95,7 +97,7 @@ WRAP_M
     fi
 fi
 
-# /metadata mount (dm1q uses ext4!)
+# /metadata mount (sm8550: dm1q/dm3q uses ext4!)
 if ! grep -qE " /metadata " /proc/mounts 2>/dev/null; then
     MD=$(ls /dev/block/by-name/metadata /dev/block/bootdevice/by-name/metadata 2>/dev/null | head -1)
     [ -n "$MD" ] && mount -t ext4 "$MD" /metadata 2>/dev/null
@@ -180,22 +182,25 @@ for l in libcppbor_external.so libcppcose_rkp.so libkeymaster_messages.so \
     [ -e "/vendor/lib64/$l" ] && ln -sf "/vendor/lib64/$l" "$SHIMS/$l"
 done
 
-# Mount apnhlos over /vendor/firmware_mnt (on dm1q, split skeymast.mdt + .b00..b08)
+# Mount apnhlos over /vendor/firmware_mnt (sm8550: dm1q/dm3q split skeymast.mdt + .b00..b08, or monolithic skeymast.mbn)
 FWOPTS="ro,uid=0,gid=1000,fmask=337,dmask=227,shortname=lower"
 mkdir -p /vendor/firmware_mnt 2>/dev/null
+has_skeymast() {
+    [ -e /vendor/firmware_mnt/image/skeymast.mdt ] || [ -e /vendor/firmware_mnt/image/skeymast.mbn ]
+}
 n=0
-while [ ! -e /vendor/firmware_mnt/image/skeymast.mdt ] && [ "$n" -lt 40 ]; do
+while ! has_skeymast && [ "$n" -lt 40 ]; do
     for fw in /dev/block/bootdevice/by-name/apnhlos \
               /dev/block/by-name/apnhlos \
               /dev/block/platform/soc/1d84000.ufshc/by-name/apnhlos; do
         [ -e "$fw" ] && mount -t vfat -o "$FWOPTS" "$fw" /vendor/firmware_mnt 2>/dev/null && break
     done
-    [ -e /vendor/firmware_mnt/image/skeymast.mdt ] && break
+    has_skeymast && break
     n=$((n + 1)); sleep 0.25
 done
-echo "linker=$([ -e "$LK" ] && echo ok || echo MISS) vendor=$([ -e /vendor/bin/qseecomd ] && echo ok || echo MISS) trustlet=$([ -e /vendor/firmware_mnt/image/skeymast.mdt ] && echo ok || echo MISS)"
+echo "linker=$([ -e "$LK" ] && echo ok || echo MISS) vendor=$([ -e /vendor/bin/qseecomd ] && echo ok || echo MISS) trustlet=$(has_skeymast && echo ok || echo MISS)"
 
-# 2. dm1q VINTF overlay: promote manifest_kalama.xml -> manifest.xml and strip HIDL StrongBox.
+# 2. sm8550 (dm1q/dm3q) VINTF overlay: promote manifest_kalama.xml -> manifest.xml and strip HIDL StrongBox.
 if [ -e /vendor/etc/vintf/manifest_kalama.xml ] && [ ! -e /tmp/vintf_src/manifest.xml ]; then
     rm -rf /tmp/vintf_src
     mkdir -p /tmp/vintf_src
@@ -239,12 +244,14 @@ mkdir -p /mnt/vendor/efs/DAK 2>/dev/null
 setprop sys.boot_completed 1
 setprop apexd.status activated
 
-# 3a. Set identity/crypto props from the mounted GZL3 system/vendor build.prop
+# 3a. Set identity/crypto props from the mounted system/vendor build.prop (sm8550: dm1q/dm3q)
 RP=/system/bin/resetprop
+[ -x "$RP" ] || [ ! -x /sbin/resetprop ] || RP=/sbin/resetprop
 SYS_BP=/decrypt/system/build.prop
 VEN_BP=/vendor/build.prop
 REL=$(prop_from "$SYS_BP" ro.build.version.release)
 FP=$(prop_from "$SYS_BP" ro.system.build.fingerprint)
+[ -n "$FP" ] || FP=$(prop_from "$SYS_BP" ro.build.fingerprint)
 BTYPE=$(prop_from "$SYS_BP" ro.system.build.type)
 BTAGS=$(prop_from "$SYS_BP" ro.system.build.tags)
 SPATCH=$(prop_from "$SYS_BP" ro.build.version.security_patch)
@@ -259,7 +266,7 @@ VPATCH=$(prop_from "$VEN_BP" ro.vendor.build.security_patch)
 "$RP" ro.crypto.set_dun true 2>/dev/null || setprop ro.crypto.set_dun true
 echo "props: rel=$(getprop ro.build.version.release) dm_fmt=$(getprop ro.crypto.dm_default_key.options_format.version) fp=$(getprop ro.build.fingerprint)"
 
-# 4. Hand /dev/binder and /dev/hwbinder to GZL3 servicemanager + hwservicemanager
+# 4. Hand /dev/binder and /dev/hwbinder to Android 17 / One UI 9 servicemanager + hwservicemanager
 setprop ctl.stop keystore2 2>/dev/null || true
 setprop ctl.stop hwservicemanager 2>/dev/null || true
 setprop ctl.stop servicemanager 2>/dev/null || true
@@ -278,7 +285,7 @@ wait_run() {
 if [ -e /dev/block/mapper/odm ] && ! grep -qE " /odm " /proc/mounts 2>/dev/null; then
     /system/bin/toybox mount -o ro /dev/block/mapper/odm /odm 2>/dev/null && echo "/odm re-mounted before servicemanager"
 fi
-# 5. Bring up GZL3 security stack (NO decrypt-bootctl needed on A-only dm1q)
+# 5. Bring up security stack (NO decrypt-bootctl needed on A-only sm8550: dm1q/dm3q)
 start_svc decrypt-servicemanager
 n=0; while [ "$n" -lt 60 ] && [ "$(getprop servicemanager.ready)" != "true" ]; do
     n=$((n + 1)); sleep 0.1
@@ -338,7 +345,7 @@ start_svc decrypt-vold
 wait_run decrypt-vold
 sleep 1
 
-# 6. Metadata decrypt via GZL3 vdc (WITH MANDATORY PRISTINE SNAPSHOT & RESTORE)
+# 6. Metadata decrypt via Android 17 / One UI 9 vdc (WITH MANDATORY PRISTINE SNAPSHOT & RESTORE)
 USERDATA=$(ls /dev/block/by-name/userdata /dev/block/bootdevice/by-name/userdata \
               /dev/block/platform/soc/1d84000.ufshc/by-name/userdata 2>/dev/null | head -1)
 KDIR=/metadata/vold/metadata_encryption/key

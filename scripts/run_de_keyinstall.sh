@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Carbon Recovery (dm1q) - Wrapper to run de_keyinstall via GZL3 bootstrap linker64 + libicu_stub.so.
+# Carbon Recovery (sm8550: dm1q/dm3q) - Wrapper to run de_keyinstall via GZL3 bootstrap linker64 + libicu_stub.so.
 # Args are forwarded to de_keyinstall (e.g. a PIN/password, or no args for DE + empty-LSKF CE).
 
 SYS=/decrypt

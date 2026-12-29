@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Carbon Recovery (dm1q) - Service wrapper for GZL3 (Android 17 / One UI 9) security HALs.
+# Carbon Recovery (sm8550: dm1q/dm3q) - Service wrapper for GZL3 (Android 17 / One UI 9) security HALs.
 # Ensures A-only /dev/block/mapper/{system,system_ext,vendor,odm} are mounted, then execs
 # the target binary via GZL3 bootstrap linker64 with exact per-service libs verified live:
 #   - keymint-service: km_shims (VNDK 33 + vendor keymaster libs) + preload keymint-V1-ndk.so

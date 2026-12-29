@@ -1,21 +1,34 @@
 #!/usr/bin/env bash
-# TWRP Carbon (dm1q) - Repack stock TWRP recovery.img with GZL3 decrypt stack + Full-OLED Carbon UI.
+# TWRP Carbon (sm8550: dm1q/dm3q) - Repack stock TWRP recovery.img with One UI 9 decrypt stack + Full-OLED Carbon UI.
 # Preserves full stock theme (XML + 57 PNGs) alongside Carbon theme for live toggling.
 #
 # Optional environment variables:
-#   MAGISKBOOT     Path to magiskboot binary (auto-detected if unset)
-#   STOCK_IMG      Base stock TWRP recovery.img (default: prebuilt/recovery_stock_twrp_dm1q.img)
-#   OUT_IMG        Output image path (default: out/recovery_carbon_dm1q.img)
-#   DEFAULT_THEME  carbon | stock (default: carbon)
-#   OTA_MODE       carbon | generic | none (default: carbon)
+#   DEVICE                 dm1q | dm3q (default: dm1q)
+#   MAGISKBOOT             Path to magiskboot binary (auto-detected if unset)
+#   STOCK_IMG              Base stock TWRP recovery.img (default: prebuilt/recovery_stock_twrp_<DEVICE>.img)
+#   OUT_IMG                Output image path (default: out/recovery_carbon_<DEVICE>.img)
+#   OUT_TAR                Output Odin AP .tar path (default: out/recovery_carbon_<DEVICE>.tar)
+#   DEFAULT_THEME          carbon | stock (default: carbon)
+#   OTA_MODE               carbon | generic | none (default: carbon)
+#   PACK_TAR               1 to also write Odin AP-slot .tar containing recovery.img (default: 0)
+#   ALLOW_DEVICE_MISMATCH  1 to bypass prop.default device check (default: 0)
 set -euo pipefail
 
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
-STOCK_IMG="${STOCK_IMG:-$PROJ/prebuilt/recovery_stock_twrp_dm1q.img}"
-OUT_IMG="${OUT_IMG:-$PROJ/out/recovery_carbon_dm1q.img}"
+DEVICE="${DEVICE:-dm1q}"
+case "$DEVICE" in
+    dm1q|dm3q) RECOVERY_LIMIT=109051904 ;;
+    *) echo "FATAL: invalid DEVICE='$DEVICE' (expected: dm1q|dm3q)"; exit 1 ;;
+esac
+
+STOCK_IMG="${STOCK_IMG:-$PROJ/prebuilt/recovery_stock_twrp_${DEVICE}.img}"
+OUT_IMG="${OUT_IMG:-$PROJ/out/recovery_carbon_${DEVICE}.img}"
+OUT_TAR="${OUT_TAR:-$PROJ/out/recovery_carbon_${DEVICE}.tar}"
 DEFAULT_THEME="${DEFAULT_THEME:-carbon}"
 OTA_MODE="${OTA_MODE:-carbon}"
-STAGE="/tmp/build_recovery_carbon_dm1q"
+PACK_TAR="${PACK_TAR:-0}"
+ALLOW_DEVICE_MISMATCH="${ALLOW_DEVICE_MISMATCH:-0}"
+STAGE="/tmp/build_recovery_carbon_${DEVICE}"
 
 case "$DEFAULT_THEME" in
     carbon|stock) ;;
@@ -25,6 +38,11 @@ esac
 case "$OTA_MODE" in
     carbon|generic|none) ;;
     *) echo "FATAL: invalid OTA_MODE='$OTA_MODE' (expected: carbon|generic|none)"; exit 1 ;;
+esac
+
+case "$PACK_TAR" in
+    0|1) ;;
+    *) echo "FATAL: invalid PACK_TAR='$PACK_TAR' (expected: 0|1)"; exit 1 ;;
 esac
 
 resolve_magiskboot() {
@@ -57,6 +75,46 @@ resolve_bin() {
     fi
 }
 
+check_avb_footer() {
+    local img="$1"
+    local limit="$2"
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "WARN: python3 not available; skipping AVBf footer inspection"
+        return 0
+    fi
+    python3 - "$img" "$limit" <<'PY'
+import struct, sys
+
+path = sys.argv[1]
+limit = int(sys.argv[2])
+with open(path, "rb") as f:
+    data = f.read()
+
+sz = len(data)
+if sz < 64:
+    print("FATAL: output image smaller than 64 bytes", file=sys.stderr)
+    sys.exit(1)
+
+footer_off = sz - 64
+magic, maj, min_, orig_sz, vb_off, vb_sz = struct.unpack(">4sIIQQQ", data[footer_off:footer_off + 36])
+if magic != b"AVBf":
+    print(f"WARN: AVBf footer not found at 0x{footer_off:x} (found {magic!r})")
+    sys.exit(0)
+
+vb_end = vb_off + vb_sz
+headroom = footer_off - vb_end
+has_avb0 = vb_off + 4 <= sz and data[vb_off:vb_off + 4] == b"AVB0"
+has_se = b"SEANDROIDENFORCE" in data[:vb_off]
+print(f"AVBf v{maj}.{min_} at 0x{footer_off:x}: orig_sz=0x{orig_sz:x} ({orig_sz}), vb_off=0x{vb_off:x}, vb_sz=0x{vb_sz:x}, vb_end=0x{vb_end:x}, AVB0={'yes' if has_avb0 else 'NO'}, SEANDROIDENFORCE={'yes' if has_se else 'no'}")
+print(f"Headroom before AVBf: {headroom} bytes ({headroom / (1024 * 1024):.2f} MiB) within limit {limit} bytes")
+if vb_end > footer_off:
+    print("FATAL: vbmeta overlaps AVBf footer!", file=sys.stderr)
+    sys.exit(1)
+if not has_avb0:
+    print("WARN: AVB0 magic not found at vb_off", file=sys.stderr)
+PY
+}
+
 MAGISKBOOT="$(resolve_magiskboot)"
 BIN_ICU="$(resolve_bin libicu_stub.so)"
 BIN_APEX="$(resolve_bin apexservice_stub)"
@@ -65,11 +123,14 @@ BIN_WEAVER="$(resolve_bin weaver_hidl_read)"
 
 echo "=== TWRP Carbon Build ==="
 echo "  PROJ:          $PROJ"
+echo "  DEVICE:        $DEVICE"
+echo "  RECOVERY_LIMIT:$RECOVERY_LIMIT"
 echo "  MAGISKBOOT:    $MAGISKBOOT"
 echo "  STOCK_IMG:     $STOCK_IMG"
 echo "  OUT_IMG:       $OUT_IMG"
 echo "  DEFAULT_THEME: $DEFAULT_THEME"
 echo "  OTA_MODE:      $OTA_MODE"
+echo "  PACK_TAR:      $PACK_TAR"
 
 for f in \
     "$STOCK_IMG" \
@@ -101,6 +162,54 @@ cd "$STAGE"
 
 echo "=== 1. Unpack stock recovery.img ==="
 "$MAGISKBOOT" unpack "$STOCK_IMG"
+
+echo "=== 1b. Pre-pack safety assertions ($DEVICE) ==="
+test -s "$STAGE/dtb" || { echo "FATAL: unpacked dtb missing or empty"; exit 1; }
+test -s "$STAGE/recovery_dtbo" || { echo "FATAL: unpacked recovery_dtbo missing or empty"; exit 1; }
+echo "  OK: dtb ($(stat -c%s "$STAGE/dtb") bytes), recovery_dtbo ($(stat -c%s "$STAGE/recovery_dtbo") bytes)"
+
+# Work on a copy so ramdisk.cpio is not rewritten before packing.
+CHECK_CPIO="$STAGE/ramdisk_check.cpio"
+cp "$STAGE/ramdisk.cpio" "$CHECK_CPIO"
+
+rm -f "$STAGE/prop.default"
+if "$MAGISKBOOT" cpio "$CHECK_CPIO" "exists prop.default" >/dev/null 2>&1; then
+    "$MAGISKBOOT" cpio "$CHECK_CPIO" "extract prop.default $STAGE/prop.default" >/dev/null
+elif "$MAGISKBOOT" cpio "$CHECK_CPIO" "exists default.prop" >/dev/null 2>&1; then
+    "$MAGISKBOOT" cpio "$CHECK_CPIO" "extract default.prop $STAGE/prop.default" >/dev/null
+fi
+
+if [ -s "$STAGE/prop.default" ]; then
+    if grep -qE "^(ro\.product\..*device|ro\.build\.product)=${DEVICE}$" "$STAGE/prop.default"; then
+        echo "  OK: base image prop.default matches device '$DEVICE'"
+    elif [ "$ALLOW_DEVICE_MISMATCH" = "1" ]; then
+        echo "  WARN: prop.default does not match '$DEVICE', continuing (ALLOW_DEVICE_MISMATCH=1)"
+    else
+        echo "FATAL: base image device mismatch (expected '$DEVICE'):" >&2
+        grep -E "^(ro\.product\..*device|ro\.build\.product)=" "$STAGE/prop.default" >&2 || true
+        exit 1
+    fi
+elif [ "$ALLOW_DEVICE_MISMATCH" = "1" ]; then
+    echo "  WARN: prop.default/default.prop missing, continuing (ALLOW_DEVICE_MISMATCH=1)"
+else
+    echo "FATAL: could not extract prop.default or default.prop from stock ramdisk" >&2
+    exit 1
+fi
+
+for req in system/bin/toybox twres/fonts/RobotoCondensed-Regular.ttf twres/fonts/DroidSansMono.ttf; do
+    "$MAGISKBOOT" cpio "$CHECK_CPIO" "exists $req" >/dev/null 2>&1 \
+        && echo "  OK: base $req" \
+        || { echo "FATAL: missing required base entry '$req' in stock ramdisk" >&2; exit 1; }
+done
+if "$MAGISKBOOT" cpio "$CHECK_CPIO" "exists system/bin/resetprop" >/dev/null 2>&1; then
+    echo "  OK: base system/bin/resetprop"
+elif "$MAGISKBOOT" cpio "$CHECK_CPIO" "exists sbin/resetprop" >/dev/null 2>&1; then
+    echo "  OK: base sbin/resetprop"
+else
+    echo "FATAL: missing required resetprop (checked system/bin/resetprop and sbin/resetprop)" >&2
+    exit 1
+fi
+rm -f "$CHECK_CPIO" "$STAGE/prop.default"
 
 echo "=== 2. Build magiskboot cpio command list ==="
 CMDS=(
@@ -163,8 +272,10 @@ echo "=== 3. Inject ${#CMDS[@]} entries into ramdisk.cpio ==="
 echo "=== 4. Repack -> $OUT_IMG ==="
 "$MAGISKBOOT" repack "$STOCK_IMG" "$OUT_IMG"
 IMG_SZ=$(stat -c%s "$OUT_IMG")
-echo "Repacked size: $IMG_SZ bytes (limit: 109051904 bytes)"
-test "$IMG_SZ" -le 109051904 || { echo "FATAL: image exceeds recovery partition size!"; exit 1; }
+echo "Repacked size: $IMG_SZ bytes (limit: $RECOVERY_LIMIT bytes)"
+test "$IMG_SZ" -le "$RECOVERY_LIMIT" || { echo "FATAL: image exceeds recovery partition size!"; exit 1; }
+[ "$IMG_SZ" -eq "$RECOVERY_LIMIT" ] || echo "WARN: output size ($IMG_SZ) is not padded to RECOVERY_LIMIT ($RECOVERY_LIMIT)"
+check_avb_footer "$OUT_IMG" "$RECOVERY_LIMIT"
 sha256sum "$OUT_IMG"
 
 echo "=== 5. Verify repacked image ==="
@@ -208,4 +319,23 @@ fi
 for entry in "${VERIFY_LIST[@]}"; do
     "$MAGISKBOOT" cpio ramdisk.cpio "exists $entry" && echo "  OK: $entry" || { echo "  MISSING: $entry"; exit 1; }
 done
+
+if [ "$PACK_TAR" = "1" ]; then
+    echo "=== 6. Pack Odin AP tar & tar.md5 -> $OUT_TAR ==="
+    mkdir -p "$(dirname "$OUT_TAR")"
+    rm -rf "$STAGE/tar"
+    mkdir -p "$STAGE/tar"
+    cp "$OUT_IMG" "$STAGE/tar/recovery.img"
+    tar -H ustar -C "$STAGE/tar" -cf "$OUT_TAR" recovery.img
+    rm -rf "$STAGE/tar"
+    echo "Packed tar: $(stat -c%s "$OUT_TAR") bytes"
+    sha256sum "$OUT_TAR"
+
+    OUT_TAR_MD5="${OUT_TAR}.md5"
+    cp "$OUT_TAR" "$OUT_TAR_MD5"
+    (cd "$(dirname "$OUT_TAR")" && md5sum "$(basename "$OUT_TAR")") >> "$OUT_TAR_MD5"
+    echo "Packed tar.md5: $(stat -c%s "$OUT_TAR_MD5") bytes"
+    sha256sum "$OUT_TAR_MD5"
+fi
+
 echo "=== BUILD COMPLETE: $OUT_IMG ==="

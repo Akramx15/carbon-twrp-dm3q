@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# TWRP Unofficial (dm1q) - Live theme switcher (OLED <-> Stock TeamWin).
+# TWRP Unofficial (sm8550: dm1q/dm3q) - Live theme switcher (OLED <-> Stock TeamWin).
 # Swaps ui.xml, portrait.xml, splash.xml, languages/{en,pt_BR}.xml, AND all twres/images/*.png.
 # Persists selection in /cache/recovery/.twrp_theme when /cache is mounted.
 

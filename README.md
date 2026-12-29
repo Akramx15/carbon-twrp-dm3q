@@ -1,14 +1,19 @@
-# Carbon TWRP & TWRP Unofficial with Decrypt (`dm1q`)
+# Carbon TWRP & TWRP Unofficial with Decrypt (`dm1q` / `dm3q`)
 
-Dual-variant **TWRP custom recovery** with working **Android 17 / One UI 9 (`S911BXXSAGZL3`)** metadata + FBE decryption for the **Samsung Galaxy S23 Base** (`dm1q` / `SM-S911B`, Snapdragon 8 Gen 2, single-slot / A-only partition layout).
+Dual-variant **TWRP custom recovery** with **Android 17 / One UI 9** metadata + FBE decryption for the **Samsung Galaxy S23 series** (Snapdragon 8 Gen 2 / `kalama`, single-slot / A-only partition layout):
+
+- **`dm1q` (`SM-S911B`, Galaxy S23 Base)** — live-verified on One UI 9 (`S911BXXSAGZL3`).
+- **`dm3q` (`SM-S918B`, Galaxy S23 Ultra)** — ported via `magiskboot` repack of stock `dm3q` TWRP; build-verified (on-device test on physical `SM-S918B` pending).
+- **`b0s` (`SM-S908B`, Galaxy S22 Ultra Exynos)** is **NOT supported** (different Exynos 2200 / `s5e9925` TEEGRIS platform — see [DM1Q vs DM3Q vs B0S](docs/DM1Q_VS_DM3Q_VS_B0S.md)).
 
 > Repacks a stock TWRP `recovery.img` using `magiskboot` — no full AOSP/TWRP source tree required.
 
 ## Variants
 
-| Feature | **TWRP Carbon** (`out/recovery_carbon_dm1q.img`) | **TWRP Unofficial with Decrypt** (`out/recovery_twrp_unofficial_decrypt_dm1q.img`) |
+| Feature | **TWRP Carbon** (`out/recovery_carbon_<device>.img`) | **TWRP Unofficial with Decrypt** (`out/recovery_twrp_unofficial_decrypt_<device>.img`) |
 | --- | --- | --- |
-| Target | UN1CA Carbon ROM (`dm1q`) | Generic Galaxy S23 (`dm1q`) |
+| Target | UN1CA Carbon ROM (`dm1q` / `dm3q`) | Generic Galaxy S23 / S23 Ultra (`dm1q` / `dm3q`) |
+| Odin AP `.tar` / `.tar.md5` | `out/recovery_carbon_<device>.tar{,.md5}` (with `--tar`) | `out/twrp_unofficial_decrypt_<device>.tar{,.md5}` (with `--tar`) |
 | Branding | `TWRP Carbon` / `By ALRI` / Carbon hexagon emblem | `Team Win Recovery Project` / `Unofficial • Decrypt` / monochrome TeamWin logo |
 | Default Theme | Full OLED `#000000` (with live toggle to Stock TeamWin) | Full OLED `#000000` (with live toggle to Stock TeamWin) |
 | Decrypt Mode | **Locked by default**; on-demand via PIN / Password / 3×3 Pattern | **Locked by default**; on-demand via PIN / Password / 3×3 Pattern |
@@ -30,25 +35,35 @@ Both variants share the exact same **native decryption stack** (`de_keyinstall`,
 
 ## Quick Start
 
-1. Place your base stock TWRP image at `prebuilt/recovery_stock_twrp_dm1q.img` (or pass `--stock-img <path>`).
+1. Place your base stock TWRP image at `prebuilt/recovery_stock_twrp_<device>.img` (e.g., `recovery_stock_twrp_dm1q.img` or `recovery_stock_twrp_dm3q.img`), or pass `--stock-img <path>`.
 2. Ensure `magiskboot` is in `PATH`, in `tools/magiskboot`, or pass `--magiskboot <path>`.
 3. Run the unified builder:
 
 ```bash
-# Build both variants with their defaults
+# Build both dm3q (Galaxy S23 Ultra) variants + Odin AP .tar / .tar.md5 + out/SHA256SUMS.txt
+./build.sh --device dm3q --variant all --tar
+
+# Run automated offline verification suite
+./scripts/test_dm3q_port.sh
+
+# On-device read-only preflight / /metadata backup / post-decrypt verification (SM-S918B in TWRP)
+./scripts/dm3q_live_check.sh preflight
+./scripts/dm3q_live_check.sh backup-metadata
+
+# Build both dm1q (Galaxy S23 Base) variants with their defaults
 ./build.sh
 
-# Build TWRP Carbon (Full OLED + Carbon OTA)
-./build.sh --variant carbon --theme carbon --ota carbon
+# Build TWRP Carbon (Full OLED + Carbon OTA) for dm1q
+./build.sh --device dm1q --variant carbon --theme carbon --ota carbon
 
-# Build TWRP Unofficial (Full OLED + Generic OTA)
-./build.sh --variant unofficial --theme oled --ota generic
+# Build TWRP Unofficial (Full OLED + Generic OTA) for dm3q with Odin .tar/.tar.md5
+./build.sh --device dm3q --variant unofficial --theme oled --ota generic --tar
 
 # Build TWRP Unofficial booting into Stock TeamWin theme by default, no OTA script
-./build.sh --variant unofficial --theme stock --ota none
+./build.sh --device dm1q --variant unofficial --theme stock --ota none
 
 # Regenerate Full-OLED PNG assets before packing (requires Python 3 + Pillow)
-./build.sh --variant all --regen-images
+./build.sh --device dm3q --variant all --regen-images
 ```
 
 Run `./build.sh --help` to see all options.
@@ -57,22 +72,24 @@ Run `./build.sh --help` to see all options.
 
 ```text
 .
-├── build.sh                     # Unified dual-variant CLI builder
+├── build.sh                     # Unified dual-device (dm1q/dm3q) dual-variant CLI builder
 ├── prebuilt/
-│   └── bin/                     # Precompiled aarch64 NDK binaries (~1.3 MB)
+│   └── bin/                     # Precompiled aarch64 NDK binaries (~1.3 MB, shared dm1q/dm3q)
 │       ├── apexservice_stub
 │       ├── de_keyinstall
 │       ├── libicu_stub.so
 │       └── weaver_hidl_read
 ├── scripts/
-│   ├── build_recovery.sh        # Packs TWRP Carbon
-│   ├── build_unofficial_recovery.sh # Packs TWRP Unofficial with Decrypt
+│   ├── build_recovery.sh        # Packs TWRP Carbon (+ optional Odin AP .tar/.tar.md5)
+│   ├── build_unofficial_recovery.sh # Packs TWRP Unofficial with Decrypt (+ optional Odin AP .tar/.tar.md5)
+│   ├── test_dm3q_port.sh        # Automated offline verification & regression test suite
+│   ├── dm3q_live_check.sh       # Non-destructive ADB preflight / metadata backup / verify helper
 │   ├── gen_carbon_images.py     # Generates Carbon Full-OLED PNGs
 │   ├── gen_unofficial_images.py # Generates Unofficial Full-OLED PNGs
 │   ├── decrypt.sh               # 3-layer decrypt & vendor_teardown orchestrator
 │   ├── hal_run.sh               # Bootstrap linker64 + LD_PRELOAD/VNDK shim wrapper
 │   ├── password                 # On-demand CE unlock helper (PIN/Password/Pattern)
-│   ├── run_de_keyinstall.sh     # Runs de_keyinstall via GZL3 bootstrap linker64
+│   ├── run_de_keyinstall.sh     # Runs de_keyinstall via bootstrap linker64
 │   ├── carbon_ota_prep          # Carbon OTA pre-flash orchestrator
 │   ├── carbon_theme             # Live Carbon ↔ Stock theme switcher
 │   ├── carbon_teardown_ui       # GUI wrapper for vendor_teardown
@@ -89,8 +106,10 @@ Run `./build.sh --help` to see all options.
 ├── variants/
 │   └── unofficial/              # Fully isolated generic Unofficial UI & scripts
 └── docs/
+    ├── DM3Q_PORT.md             # Galaxy S23 Ultra (dm3q) port notes, flashing, & checklist
+    ├── DM1Q_VS_DM3Q_VS_B0S.md   # Platform & TEE comparison: dm1q vs dm3q vs b0s
     ├── HOW_TO_BUILD.md          # End-to-end guide: stock .img → modded .img → flash
-    ├── ARCHITECTURE.md          # Technical breakdown of dm1q A17 decryption
+    ├── ARCHITECTURE.md          # Technical breakdown of sm8550 A17 decryption
     ├── OTA_INTEGRATION.md       # OpenRecoveryScript contracts & live theme switching
     ├── PHASE0_ANALYSIS.md       # pa1q (S25) → dm1q (S23) port analysis
     ├── WORKLOG.md               # Development & validation log (sanitized)
@@ -107,6 +126,8 @@ Run `./build.sh --help` to see all options.
 
 ## Documentation
 
+- [Galaxy S23 Ultra (`dm3q`) Port Guide (`docs/DM3Q_PORT.md`)](docs/DM3Q_PORT.md)
+- [Platform Comparison: `dm1q` vs `dm3q` vs `b0s` (`docs/DM1Q_VS_DM3Q_VS_B0S.md`)](docs/DM1Q_VS_DM3Q_VS_B0S.md)
 - [How to Build & Implement on Stock TWRP (`docs/HOW_TO_BUILD.md`)](docs/HOW_TO_BUILD.md)
 - [Decryption Architecture (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
 - [OTA Integration & Theme Switching (`docs/OTA_INTEGRATION.md`)](docs/OTA_INTEGRATION.md)
@@ -116,5 +137,5 @@ Run `./build.sh --help` to see all options.
 ## Credits & License
 
 - Reference decryption architecture inspired by `naden01/android_device_samsung_pa1q` (branch `S25`).
-- Built on top of Team Win Recovery Project (TWRP) for `dm1q`.
+- Built on top of Team Win Recovery Project (TWRP) for `dm1q` and `dm3q`.
 - Licensed under **ARGNL (ALRI Group No License v2)** — see [LICENSE](LICENSE) ([alrigroup/licenses](https://github.com/alrigroup/licenses/blob/main/LICENSE-ARGNL)).

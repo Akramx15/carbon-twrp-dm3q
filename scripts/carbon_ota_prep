@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# TWRP Carbon (dm1q) - Safe OTA pre-flash orchestrator.
+# TWRP Carbon (sm8550: dm1q/dm3q) - Safe OTA pre-flash orchestrator.
 # Called from /cache/recovery/openrecoveryscript before `install <ZIP>`.
 #
 # Steps:

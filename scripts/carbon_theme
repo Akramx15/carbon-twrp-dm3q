@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# TWRP Carbon (dm1q) - Live theme switcher (Carbon Full OLED <-> Stock TeamWin).
+# TWRP Carbon (sm8550: dm1q/dm3q) - Live theme switcher (Carbon Full OLED <-> Stock TeamWin).
 # Swaps ui.xml, splash.xml, languages/{en,pt_BR}.xml, AND all twres/images/*.png.
 # Persists selection in /cache/recovery/.carbon_theme when /cache is mounted.
 

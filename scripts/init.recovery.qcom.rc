@@ -1,4 +1,4 @@
-# Carbon Recovery (dm1q) - Adapted init.recovery.qcom.rc for Galaxy S23 Base (A-only)
+# Carbon Recovery (sm8550: dm1q/dm3q) - Adapted init.recovery.qcom.rc for Galaxy S23 series (A-only)
 
 import /init.recovery.carbon_decrypt.rc
 
@@ -11,7 +11,7 @@ on fs
     symlink /dev/block/platform/soc/${ro.boot.bootdevice} /dev/block/bootdevice
 
     # Mount firmware with root:system (0440/0550) perms so the system-uid KeyMint HAL
-    # can open skeymast.mbn (first mount owns the vfat superblock options).
+    # can open skeymast.mdt / skeymast.mbn (first mount owns the vfat superblock options).
     mkdir /vendor/firmware_mnt
     mount vfat /dev/block/bootdevice/by-name/apnhlos /vendor/firmware_mnt ro uid=0,gid=1000,fmask=337,dmask=227,context=u:object_r:firmware_file:s0,shortname=lower
 

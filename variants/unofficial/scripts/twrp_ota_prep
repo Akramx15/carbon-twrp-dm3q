@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# TWRP Unofficial (dm1q) - Generic safe OTA pre-flash orchestrator.
+# TWRP Unofficial (sm8550: dm1q/dm3q) - Generic safe OTA pre-flash orchestrator.
 # Called from /cache/recovery/openrecoveryscript before `install <ZIP>`.
 #
 # Usage: twrp_ota_prep <path-to-update.zip>
