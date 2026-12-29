@@ -8,6 +8,9 @@ Dual-variant **TWRP custom recovery** with **One UI 9 (Android 17) & AOSP (Evolu
 
 > Repacks a stock TWRP `recovery.img` using `magiskboot` — no full AOSP/TWRP source tree required.
 
+> [!NOTE]
+> **AI-Assisted Port Disclosure:** The Galaxy S23 Ultra (`dm3q` / `SM-S918B`) port, Evolution X / LineageOS AOSP compatibility layer, KernelSU probe helper, offline verification suite (`PASS=41 FAIL=0`), and handoff documentation were **created with AI assistance** on top of upstream [`alrigroup/carbon-twrp`](https://github.com/alrigroup/carbon-twrp) and stock `twrp-dm3q`. **Physical `SM-S918B` hardware testing is still pending** — back up `recovery` and `/metadata` before flashing.
+
 ## Variants
 
 | Feature | **TWRP Carbon** (`out/recovery_carbon_<device>.img`) | **TWRP Unofficial with Decrypt** (`out/recovery_twrp_unofficial_decrypt_<device>.img`) |

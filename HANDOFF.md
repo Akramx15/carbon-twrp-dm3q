@@ -1,5 +1,11 @@
 # Handoff: Galaxy S23 Ultra (`dm3q` / `SM-S918B`) TWRP Decrypt Port
 
+> [!NOTE]
+> **إفصاح / AI-Assisted Port Disclosure:**
+> تم تطوير هذا البورت الخاص بجهاز Galaxy S23 Ultra (`dm3q` / `SM-S918B`) وطبقة توافق Evolution X / LineageOS AOSP ومساعد الفحص لـ KernelSU واختبارات التحقق والتوثيق **بمساعدة الذكاء الاصطناعي (AI-assisted)** اعتماداً على المشروع الأصلي [`alrigroup/carbon-twrp`](https://github.com/alrigroup/carbon-twrp) وصورة `twrp-dm3q` الأصلية.
+>
+> The Galaxy S23 Ultra (`dm3q` / `SM-S918B`) port, Evolution X / LineageOS AOSP compatibility layer, KernelSU probe helper, offline verification suite (`PASS=41 FAIL=0`), and handoff docs were **created with AI assistance** on top of upstream `alrigroup/carbon-twrp` and stock `twrp-dm3q`. Physical `SM-S918B` hardware testing is still pending.
+
 ## ملخص سريع (العربية)
 
 هذا المستودع يحتوي على نسخة **TWRP** و**TWRP Carbon** المعدّلة لجهاز **Galaxy S23 Ultra (`dm3q` / `SM-S918B`)** مع دعم فك تشفير `/data` لكلٍّ من **One UI 9 (Android 17)** و**Evolution X / LineageOS AOSP** مع الحفاظ الكامل على روت **KernelSU** (التفليش يخص قسم `recovery` فقط ولا يمس `boot` أو `init_boot`).
